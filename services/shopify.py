@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import re
+import threading
 import uuid
 from typing import List, Optional
 from urllib.parse import urlparse
@@ -51,13 +52,15 @@ def fetch_shopify_access_token() -> str:
     return access_token
 
 _shopify_access_token = None
+_shopify_token_lock = threading.Lock()
 
 def get_shopify_access_token(force_refresh: bool = False) -> str:
     """Retrieves cached token or fetches a fresh one if not set or forced."""
     global _shopify_access_token
-    if force_refresh or not _shopify_access_token:
-        _shopify_access_token = fetch_shopify_access_token()
-    return _shopify_access_token
+    with _shopify_token_lock:
+        if force_refresh or not _shopify_access_token:
+            _shopify_access_token = fetch_shopify_access_token()
+        return _shopify_access_token
 
 def activate_shopify_session_with_fresh_token() -> None:
     """Fetches a fresh access token and activates Shopify session."""

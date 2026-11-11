@@ -146,6 +146,65 @@ async def publish_unpublished_items(dry_run: bool = True, x_api_key: str = Heade
         logger.error(f"Error publishing unpublished items: {e}", exc_info=True)
         return {"status": "error", "error_msg": str(e)}
 
+def _format_action_outcome(
+    action_name: str,
+    result: object,
+    count_key: str,
+    past_verb: str,
+    dry_run: bool,
+) -> tuple[dict, str]:
+    """Formats a single parallel Shopify action result into a payload dict and summary fragment."""
+    if isinstance(result, BaseException):
+        logger.error(f"Error during {action_name} in publish-cleanup: {result}", exc_info=result)
+        return {"status": "error", "error_msg": str(result)}, f"{action_name} failed: {result}"
+
+    failed = result.get("failed") or []
+    action_status = "partial_error" if failed else "success"
+    summary = (
+        f"would {action_name} {result.get('found', 0)}"
+        if dry_run
+        else f"{result.get(count_key, 0)} {past_verb}"
+    )
+    if failed:
+        summary = f"{summary} ({len(failed)} failed)"
+
+    return {"status": action_status, **result}, summary
+
+@app.post("/publish-cleanup")
+async def publish_cleanup(dry_run: bool = True, x_api_key: str = Header(None)):
+    # 1. Simple Auth Check
+    if x_api_key != API_AUTH_KEY:
+        raise HTTPException(status_code=403, detail="Unauthorized")
+
+    publish_res, delete_res = await asyncio.gather(
+        asyncio.to_thread(publish_unpublished_active_products, dry_run),
+        asyncio.to_thread(delete_archived_products, dry_run),
+        return_exceptions=True,
+    )
+
+    publish_payload, publish_summary = _format_action_outcome(
+        "publish", publish_res, "published", "published", dry_run
+    )
+    delete_payload, delete_summary = _format_action_outcome(
+        "delete", delete_res, "deleted", "deleted", dry_run
+    )
+
+    statuses = {publish_payload["status"], delete_payload["status"]}
+    if statuses == {"success"}:
+        overall_status = "success"
+    elif statuses == {"error"}:
+        overall_status = "error"
+    else:
+        overall_status = "partial_error"
+
+    return {
+        "status": overall_status,
+        "dry_run": dry_run,
+        "message": f"{publish_summary}, {delete_summary}",
+        "publish": publish_payload,
+        "delete": delete_payload,
+    }
+
 
 if __name__ == "__main__":
     import uvicorn

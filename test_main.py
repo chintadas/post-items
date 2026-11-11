@@ -337,6 +337,148 @@ def test_publish_unpublished_items_error(mock_publish):
     assert response.json() == {"status": "error", "error_msg": "Shopify down"}
 
 
+# --- Tests for POST /publish-cleanup ---
+
+@patch("main.delete_archived_products")
+@patch("main.publish_unpublished_active_products")
+def test_publish_cleanup_defaults_to_dry_run(mock_publish, mock_delete):
+    mock_publish.return_value = {"found": 5, "published": 0, "failed": [], "would_publish": []}
+    mock_delete.return_value = {"found": 3, "deleted": 0, "failed": [], "would_delete": []}
+
+    response = client.post("/publish-cleanup", headers=API_HEADERS)
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data == {
+        "status": "success",
+        "dry_run": True,
+        "message": "would publish 5, would delete 3",
+        "publish": {"status": "success", "found": 5, "published": 0, "failed": [], "would_publish": []},
+        "delete": {"status": "success", "found": 3, "deleted": 0, "failed": [], "would_delete": []},
+    }
+    mock_publish.assert_called_once_with(True)
+    mock_delete.assert_called_once_with(True)
+
+
+@patch("main.delete_archived_products")
+@patch("main.publish_unpublished_active_products")
+def test_publish_cleanup_real_run_success(mock_publish, mock_delete):
+    mock_publish.return_value = {"found": 5, "published": 5, "failed": []}
+    mock_delete.return_value = {"found": 3, "deleted": 3, "failed": []}
+
+    response = client.post("/publish-cleanup?dry_run=false", headers=API_HEADERS)
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "success",
+        "dry_run": False,
+        "message": "5 published, 3 deleted",
+        "publish": {"status": "success", "found": 5, "published": 5, "failed": []},
+        "delete": {"status": "success", "found": 3, "deleted": 3, "failed": []},
+    }
+    mock_publish.assert_called_once_with(False)
+    mock_delete.assert_called_once_with(False)
+
+
+@patch("main.delete_archived_products")
+@patch("main.publish_unpublished_active_products")
+def test_publish_cleanup_runs_in_parallel(mock_publish, mock_delete):
+    import threading
+    barrier = threading.Barrier(2, timeout=2.0)
+
+    def run_publish(dry_run):
+        barrier.wait()
+        return {"found": 1, "published": 1, "failed": []}
+
+    def run_delete(dry_run):
+        barrier.wait()
+        return {"found": 2, "deleted": 2, "failed": []}
+
+    mock_publish.side_effect = run_publish
+    mock_delete.side_effect = run_delete
+
+    response = client.post("/publish-cleanup?dry_run=false", headers=API_HEADERS)
+
+    assert response.status_code == 200
+    assert response.json()["message"] == "1 published, 2 deleted"
+
+
+@patch("main.delete_archived_products")
+@patch("main.publish_unpublished_active_products")
+def test_publish_cleanup_unauthorized(mock_publish, mock_delete):
+    response = client.post("/publish-cleanup?dry_run=false", headers=INVALID_HEADERS)
+
+    assert response.status_code == 403
+    assert response.json() == {"detail": "Unauthorized"}
+    mock_publish.assert_not_called()
+    mock_delete.assert_not_called()
+
+
+@patch("main.delete_archived_products")
+@patch("main.publish_unpublished_active_products")
+def test_publish_cleanup_partial_item_failure(mock_publish, mock_delete):
+    mock_publish.return_value = {"found": 5, "published": 5, "failed": []}
+    mock_delete.return_value = {
+        "found": 3,
+        "deleted": 2,
+        "failed": [{"id": "gid://shopify/Product/9", "title": "Old", "error": "locked"}],
+    }
+
+    response = client.post("/publish-cleanup?dry_run=false", headers=API_HEADERS)
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["status"] == "partial_error"
+    assert data["message"] == "5 published, 2 deleted (1 failed)"
+    assert data["publish"]["status"] == "success"
+    assert data["delete"]["status"] == "partial_error"
+
+
+@patch("main.delete_archived_products")
+@patch("main.publish_unpublished_active_products")
+def test_publish_cleanup_one_action_exception(mock_publish, mock_delete):
+    mock_publish.return_value = {"found": 5, "published": 5, "failed": []}
+    mock_delete.side_effect = Exception("Shopify down")
+
+    response = client.post("/publish-cleanup?dry_run=false", headers=API_HEADERS)
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["status"] == "partial_error"
+    assert data["message"] == "5 published, delete failed: Shopify down"
+    assert data["publish"] == {"status": "success", "found": 5, "published": 5, "failed": []}
+    assert data["delete"] == {"status": "error", "error_msg": "Shopify down"}
+
+
+@patch("main.delete_archived_products")
+@patch("main.publish_unpublished_active_products")
+def test_publish_cleanup_both_actions_exception(mock_publish, mock_delete):
+    mock_publish.side_effect = Exception("Auth failed")
+    mock_delete.side_effect = Exception("Shopify down")
+
+    response = client.post("/publish-cleanup?dry_run=false", headers=API_HEADERS)
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["status"] == "error"
+    assert data["message"] == "publish failed: Auth failed, delete failed: Shopify down"
+    assert data["publish"] == {"status": "error", "error_msg": "Auth failed"}
+    assert data["delete"] == {"status": "error", "error_msg": "Shopify down"}
+
+
+def test_get_shopify_access_token_is_thread_safe():
+    import concurrent.futures
+    import services.shopify as shopify_svc
+
+    shopify_svc._shopify_access_token = None
+    with patch("services.shopify.fetch_shopify_access_token", return_value="tok-123") as mock_fetch:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            tokens = list(pool.map(lambda _: shopify_svc.get_shopify_access_token(), range(4)))
+
+    assert tokens == ["tok-123"] * 4
+    mock_fetch.assert_called_once()
+
+
 PUBLICATIONS = [
     {"id": "gid://shopify/Publication/10", "name": "Online Store"},
     {"id": "gid://shopify/Publication/20", "name": "Point of Sale"},
