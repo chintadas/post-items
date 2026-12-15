@@ -14,6 +14,7 @@ from pydantic import BaseModel
 
 from config import API_AUTH_KEY
 from services.gcs import get_pending_folders
+from services.gemini import InvalidLLMJsonError
 from services.notifications import send_pushover
 from services.listing_service import process_folder_listing, preview_folder_listing_data
 from services.shopify import delete_archived_products, publish_unpublished_active_products
@@ -118,6 +119,8 @@ async def preview_listing(payload: PromptExperimentRequest, x_api_key: str = Hea
         )
     except Exception as e:
         logger.error(f"Error previewing folder {payload.folder_name}: {e}", exc_info=True)
+        if isinstance(e, InvalidLLMJsonError):
+            return {"status": "error", "error_msg": str(e), "raw_response": e.raw_response}
         return {"status": "error", "error_msg": str(e)}
 
 @app.delete("/archived-items")

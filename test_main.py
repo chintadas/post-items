@@ -794,3 +794,169 @@ def test_order_missing_classifications_keeps_original_order():
     assert order_image_paths(["a", "b", "c"], []) == ["a", "b", "c"]
 
 
+@pytest.mark.anyio
+async def test_analyze_images_via_vlm_retries_invalid_json_and_succeeds():
+    from services.gemini import analyze_images_via_vlm
+
+    bad_json = '{\n  "title": "Dress",\n  "style_notes: Casual minimalist"\n}'
+    good_json = '{"title": "Dress", "style_notes": "Casual minimalist"}'
+
+    mock_blob = MagicMock()
+    mock_blob.download_as_bytes.return_value = b"fake-jpeg-bytes"
+
+    with patch("services.gemini.bucket") as mock_bucket, \
+         patch("services.gemini.client.models.generate_content") as mock_gen:
+        mock_bucket.blob.return_value = mock_blob
+        mock_gen.side_effect = [
+            MagicMock(text=bad_json),
+            MagicMock(text=good_json),
+        ]
+
+        result = await analyze_images_via_vlm(["folder/img1.jpg"])
+
+    assert result == {"title": "Dress", "style_notes": "Casual minimalist"}
+    assert mock_gen.call_count == 2
+    assert mock_blob.download_as_bytes.call_count == 1
+    config = mock_gen.call_args.kwargs["config"]
+    assert config.response_mime_type == "application/json"
+
+
+@pytest.mark.anyio
+async def test_analyze_images_via_vlm_raises_clear_error_after_two_retries():
+    from services.gemini import InvalidLLMJsonError, analyze_images_via_vlm
+
+    bad_json_1 = '{"title": "Dress", "style_notes: bad1"}'
+    bad_json_2 = '{"title": "Dress", "style_notes: bad2"}'
+    bad_json_3 = '{"title": "Dress",\n  "style_notes: bad3"}'
+
+    mock_blob = MagicMock()
+    mock_blob.download_as_bytes.return_value = b"fake-jpeg-bytes"
+
+    with patch("services.gemini.bucket") as mock_bucket, \
+         patch("services.gemini.client.models.generate_content") as mock_gen:
+        mock_bucket.blob.return_value = mock_blob
+        mock_gen.side_effect = [
+            MagicMock(text=bad_json_1),
+            MagicMock(text=bad_json_2),
+            MagicMock(text=bad_json_3),
+        ]
+
+        with pytest.raises(InvalidLLMJsonError) as exc_info:
+            await analyze_images_via_vlm(["folder/img1.jpg"])
+
+    exc = exc_info.value
+    assert isinstance(exc, ValueError)
+    assert mock_gen.call_count == 3
+    err_msg = str(exc)
+    assert "invalid JSON" in err_msg
+    assert "3 attempt(s)" in err_msg
+    assert "Safe to retry" in err_msg
+    assert "line 2, col" in err_msg
+    assert bad_json_3 not in err_msg
+    assert exc.raw_response == bad_json_3
+
+
+@pytest.mark.anyio
+async def test_analyze_images_via_vlm_retries_non_object_json():
+    from services.gemini import InvalidLLMJsonError, analyze_images_via_vlm
+
+    mock_blob = MagicMock()
+    mock_blob.download_as_bytes.return_value = b"fake-jpeg-bytes"
+
+    with patch("services.gemini.bucket") as mock_bucket, \
+         patch("services.gemini.client.models.generate_content") as mock_gen:
+        mock_bucket.blob.return_value = mock_blob
+        mock_gen.side_effect = [
+            MagicMock(text="[1, 2, 3]"),
+            MagicMock(text='{"title": "OK"}'),
+        ]
+
+        result = await analyze_images_via_vlm(["folder/img1.jpg"])
+        assert result == {"title": "OK"}
+        assert mock_gen.call_count == 2
+
+        mock_gen.reset_mock()
+        mock_gen.side_effect = [
+            MagicMock(text="[1, 2, 3]"),
+            MagicMock(text="[4, 5, 6]"),
+            MagicMock(text="[7, 8, 9]"),
+        ]
+
+        with pytest.raises(InvalidLLMJsonError) as exc_info:
+            await analyze_images_via_vlm(["folder/img1.jpg"])
+
+        assert mock_gen.call_count == 3
+        assert "expected JSON object" in str(exc_info.value)
+
+
+@pytest.mark.anyio
+async def test_analyze_images_via_vlm_does_not_retry_api_errors():
+    from services.gemini import analyze_images_via_vlm
+
+    mock_blob = MagicMock()
+    mock_blob.download_as_bytes.return_value = b"fake-jpeg-bytes"
+
+    with patch("services.gemini.bucket") as mock_bucket, \
+         patch("services.gemini.client.models.generate_content") as mock_gen:
+        mock_bucket.blob.return_value = mock_blob
+        mock_gen.side_effect = RuntimeError("429 RESOURCE_EXHAUSTED")
+
+        with pytest.raises(RuntimeError, match="429 RESOURCE_EXHAUSTED"):
+            await analyze_images_via_vlm(["folder/img1.jpg"])
+
+    assert mock_gen.call_count == 1
+
+
+@patch("main.send_pushover")
+@patch("main.process_folder_listing", new_callable=AsyncMock)
+def test_list_item_invalid_json_pushover_message(mock_process, mock_pushover):
+    from services.gemini import InvalidLLMJsonError
+
+    mock_process.side_effect = InvalidLLMJsonError(
+        reason="Expecting ':' delimiter at line 12, col 188",
+        raw_response='{"bad": json}',
+        attempts=3,
+    )
+
+    response = client.post("/list-item/26.12.14.02", headers=API_HEADERS)
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["status"] == "error"
+    assert "invalid JSON" in data["error_msg"]
+    assert "Safe to retry" in data["error_msg"]
+    assert '{"bad": json}' not in data["error_msg"]
+
+    mock_pushover.assert_called_once()
+    push_msg = mock_pushover.call_args[0][0]
+    assert "26.12.14.02" in push_msg
+    assert "invalid JSON" in push_msg
+    assert "Safe to retry" in push_msg
+    assert '{"bad": json}' not in push_msg
+
+
+@patch("main.preview_folder_listing_data", new_callable=AsyncMock)
+def test_preview_listing_invalid_json_includes_raw_response(mock_preview):
+    from services.gemini import InvalidLLMJsonError
+
+    mock_preview.side_effect = InvalidLLMJsonError(
+        reason="Expecting ':' delimiter at line 12, col 188",
+        raw_response='{"bad": json}',
+        attempts=3,
+    )
+
+    payload = {
+        "folder_name": "folder-preview",
+        "prompt": "Write a description",
+    }
+    response = client.post("/preview-listing", json=payload, headers=API_HEADERS)
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["status"] == "error"
+    assert "invalid JSON" in data["error_msg"]
+    assert "Safe to retry" in data["error_msg"]
+    assert data["raw_response"] == '{"bad": json}'
+
+
+

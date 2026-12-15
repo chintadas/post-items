@@ -55,10 +55,32 @@ def load_default_prompt() -> str:
     )
 
 DEFAULT_LISTING_PROMPT = load_default_prompt()
+
+
+class InvalidLLMJsonError(ValueError):
+    """Raised when the LLM fails to return a valid JSON object after retries."""
+
+    def __init__(
+        self,
+        reason: str,
+        raw_response: str,
+        attempts: int,
+        parse_error: json.JSONDecodeError | None = None,
+    ):
+        self.reason = reason
+        self.raw_response = raw_response
+        self.attempts = attempts
+        self.parse_error = parse_error
+        super().__init__(
+            f"Gemini returned invalid JSON after {attempts} attempt(s) ({reason}). Safe to retry."
+        )
+
+
 async def analyze_images_via_vlm(
     gcs_paths: List[str],
     generate_dummy: bool = False,
     prompt_override: str | None = None,
+    max_retries: int = 2,
 ):
     """Sends GCS image paths to Gemini for structured listing data."""
     if generate_dummy:
@@ -74,21 +96,62 @@ async def analyze_images_via_vlm(
 
     prompt = prompt_override.strip() if prompt_override else DEFAULT_LISTING_PROMPT
     
-    # Construct parts for the model
+    # Construct parts for the model once so retries do not re-download images.
     contents = [prompt]
     for path in gcs_paths:
         contents.append(types.Part.from_bytes(mime_type="image/jpeg", data=bucket.blob(path).download_as_bytes()))
         logger.info(f"Added image for analysis: {path}")
-    
-    response = client.models.generate_content(model="gemini-flash-latest", contents=contents)
-    logger.info(f"Raw Gemini response: {response.text}")
-    # Strip any markdown formatting Gemini might add
-    clean_json = response.text.replace('```json', '').replace('```', '').strip()
-    try:
-        return json.loads(clean_json)
-    except json.JSONDecodeError:
-        # Return the model's raw text upstream as the error message source.
-        raise ValueError(response.text)
+
+    total_attempts = max_retries + 1
+    config = types.GenerateContentConfig(response_mime_type="application/json")
+
+    for attempt in range(1, total_attempts + 1):
+        response = client.models.generate_content(
+            model="gemini-flash-latest",
+            contents=contents,
+            config=config,
+        )
+        raw_text = response.text or ""
+        logger.info(f"Raw Gemini response (attempt {attempt}/{total_attempts}): {raw_text}")
+        # Strip any markdown formatting Gemini might add
+        clean_json = raw_text.replace('```json', '').replace('```', '').strip()
+
+        try:
+            parsed = json.loads(clean_json)
+        except json.JSONDecodeError as e:
+            reason = f"{e.msg} at line {e.lineno}, col {e.colno}"
+            if attempt < total_attempts:
+                logger.warning(
+                    f"Gemini returned invalid JSON on attempt {attempt}/{total_attempts} ({reason}). Retrying..."
+                )
+                continue
+            logger.error(
+                f"Gemini returned invalid JSON on final attempt {attempt}/{total_attempts} ({reason})."
+            )
+            raise InvalidLLMJsonError(
+                reason=reason,
+                raw_response=raw_text,
+                attempts=total_attempts,
+                parse_error=e,
+            ) from e
+
+        if not isinstance(parsed, dict):
+            reason = f"expected JSON object, got {type(parsed).__name__}"
+            if attempt < total_attempts:
+                logger.warning(
+                    f"Gemini returned invalid JSON on attempt {attempt}/{total_attempts} ({reason}). Retrying..."
+                )
+                continue
+            logger.error(
+                f"Gemini returned invalid JSON on final attempt {attempt}/{total_attempts} ({reason})."
+            )
+            raise InvalidLLMJsonError(
+                reason=reason,
+                raw_response=raw_text,
+                attempts=total_attempts,
+            )
+
+        return parsed
 
 
 ORDER_PROMPT = (
