@@ -9,6 +9,7 @@ os.environ["SHOPIFY_CLIENT_ID"] = "test-client-id"
 os.environ["SHOPIFY_CLIENT_SECRET"] = "test-client-secret"
 os.environ["GEMINI_API_KEY"] = "test-gemini-key"
 os.environ["API_AUTH_KEY"] = "super-secret-api-key"
+os.environ["SKU_SPREADSHEET_ID"] = ""
 
 # Now import the app and TestClient
 from fastapi.testclient import TestClient
@@ -957,6 +958,302 @@ def test_preview_listing_invalid_json_includes_raw_response(mock_preview):
     assert "invalid JSON" in data["error_msg"]
     assert "Safe to retry" in data["error_msg"]
     assert data["raw_response"] == '{"bad": json}'
+
+
+# --- Tests for SKU parsing, Sheets fetching, matching, and listing integration ---
+
+def test_parse_sku_rows_standard_fallback_and_skipping():
+    from services.sheets import parse_sku_rows
+
+    rows = [
+        ["", "Bag", "Number"],
+        [],
+        ["", "DRS-L-XL", "2", "DRS-L-XL-2"],
+        ["", "SKT-S-M", "1", "SKT-S-M-1", "* Need #2"],
+        ["", "TNK-S-M", "3"],  # Missing Col D, falls back to Bag-Number
+        ["", "BAD-ROW", ""],  # Missing both Number and Col D -> skipped
+        ["", ""],             # Empty bag -> skipped
+    ]
+
+    assert parse_sku_rows(rows) == {
+        "DRS-L-XL": "DRS-L-XL-2",
+        "SKT-S-M": "SKT-S-M-1",
+        "TNK-S-M": "TNK-S-M-3",
+    }
+
+
+def test_fetch_sku_bag_map_requires_spreadsheet_id(monkeypatch):
+    import config
+    from services.sheets import fetch_sku_bag_map
+
+    monkeypatch.setattr(config, "SKU_SPREADSHEET_ID", None)
+    with pytest.raises(ValueError, match="SKU_SPREADSHEET_ID"):
+        fetch_sku_bag_map()
+
+
+def test_fetch_sku_bag_map_calls_sheets_api(monkeypatch):
+    import config
+    from services.sheets import fetch_sku_bag_map
+
+    monkeypatch.setattr(config, "SKU_SPREADSHEET_ID", "sheet-123")
+    monkeypatch.setattr(config, "SKU_SHEET_NAME", "SKU Tab")
+
+    mock_response = MagicMock()
+    mock_response.json.return_value = {
+        "values": [
+            ["", "Bag", "Number"],
+            ["", "DRS-L-XL", "2", "DRS-L-XL-2"],
+            ["", "TNK-S-M", "1", "TNK-S-M-1"],
+        ]
+    }
+    mock_session = MagicMock()
+    mock_session.get.return_value = mock_response
+
+    with patch("services.sheets._get_authorized_session", return_value=mock_session):
+        result = fetch_sku_bag_map()
+
+    assert result == {"DRS-L-XL": "DRS-L-XL-2", "TNK-S-M": "TNK-S-M-1"}
+    called_url = mock_session.get.call_args.args[0]
+    assert called_url == "https://sheets.googleapis.com/v4/spreadsheets/sheet-123/values/%27SKU%20Tab%27%21A%3AD"
+    mock_response.raise_for_status.assert_called_once()
+
+
+def test_build_sku_match_prompt_includes_tnk_rules_and_live_bags():
+    from services.sku import build_sku_match_prompt
+
+    prompt = build_sku_match_prompt(
+        {
+            "title": "Ribbed Tank Top Size M",
+            "product_category": "Apparel & Accessories > Clothing > Clothing Tops",
+            "size": "M",
+            "description": "Sleeveless ribbed tank top",
+        },
+        ["TOP-M", "TNK-S-M", "JNS-S-M"],
+    )
+
+    assert "TNK: Tanks, tank tops, camisoles" in prompt
+    assert "TOP: Tops, blouses, button-downs (excluding t-shirts and tanks/camisoles)" in prompt
+    assert "Do NOT fall back to a broader prefix like PNT or TOP" in prompt
+    assert "Convert numeric women's sizes" in prompt
+    assert "Fold XXS/XS into S or S-M" in prompt
+    assert "Fold XXL/2XL/3XL/1X/2X+ into L-XL" in prompt
+    assert '"TNK-S-M"' in prompt
+
+
+def test_resolve_sku_for_listing_skipped_when_unconfigured(monkeypatch):
+    import config
+    from services.sku import resolve_sku_for_listing
+
+    monkeypatch.setattr(config, "SKU_SPREADSHEET_ID", "")
+    res = resolve_sku_for_listing({"title": "Silk Dress"})
+
+    assert res.sku is None
+    assert res.bag is None
+    assert res.status == "skipped"
+
+
+def test_resolve_sku_for_listing_matches_exact_and_case_insensitive(monkeypatch):
+    import config
+    from services.sku import resolve_sku_for_listing
+
+    monkeypatch.setattr(config, "SKU_SPREADSHEET_ID", "sheet-123")
+    with patch("services.sku.fetch_sku_bag_map", return_value={"DRS-L-XL": "DRS-L-XL-2", "TNK-S-M": "TNK-S-M-1"}), \
+         patch("services.sku.match_bag_via_gemini", side_effect=["DRS-L-XL", "tnk-s-m"]):
+        exact_res = resolve_sku_for_listing({"title": "Maxi Dress Size L"})
+        ci_res = resolve_sku_for_listing({"title": "Cotton Tank Size S"})
+
+    assert exact_res.status == "matched"
+    assert exact_res.bag == "DRS-L-XL"
+    assert exact_res.sku == "DRS-L-XL-2"
+
+    assert ci_res.status == "matched"
+    assert ci_res.bag == "TNK-S-M"
+    assert ci_res.sku == "TNK-S-M-1"
+
+
+def test_resolve_sku_for_listing_unmatched_and_rejects_hallucinated_bag(monkeypatch):
+    import config
+    from services.sku import resolve_sku_for_listing
+
+    monkeypatch.setattr(config, "SKU_SPREADSHEET_ID", "sheet-123")
+    with patch("services.sku.fetch_sku_bag_map", return_value={"JNS-S-M": "JNS-S-M-3"}), \
+         patch("services.sku.match_bag_via_gemini", side_effect=[None, "JNS-L-XL"]):
+        null_res = resolve_sku_for_listing({"title": "Leather Handbag"})
+        hallucinated_res = resolve_sku_for_listing({"title": "Blue Jeans Size XL"})
+
+    assert null_res.status == "unmatched"
+    assert null_res.sku is None
+
+    assert hallucinated_res.status == "unmatched"
+    assert hallucinated_res.sku is None
+    assert "JNS-L-XL" in hallucinated_res.reason
+
+
+def test_resolve_sku_for_listing_non_fatal_on_sheets_or_gemini_error(monkeypatch):
+    import config
+    from services.sku import resolve_sku_for_listing
+
+    monkeypatch.setattr(config, "SKU_SPREADSHEET_ID", "sheet-123")
+    with patch("services.sku.fetch_sku_bag_map", side_effect=RuntimeError("Sheets 403")):
+        sheets_err = resolve_sku_for_listing({"title": "Dress"})
+
+    with patch("services.sku.fetch_sku_bag_map", return_value={"DRS-S-M": "DRS-S-M-5"}), \
+         patch("services.sku.match_bag_via_gemini", side_effect=ValueError("Gemini timeout")):
+        gemini_err = resolve_sku_for_listing({"title": "Dress"})
+
+    assert sheets_err.status == "error"
+    assert sheets_err.sku is None
+    assert "Sheets 403" in sheets_err.reason
+
+    assert gemini_err.status == "error"
+    assert gemini_err.sku is None
+    assert "Gemini timeout" in gemini_err.reason
+
+
+def _sample_vlm_data():
+    return {
+        "title": "Floral Maxi Dress Size L",
+        "brand": "Reformation",
+        "description": "A flowing floral dress",
+        "size": "L",
+        "measurements": "Length: 52 in",
+        "material": "Viscose",
+        "fit_and_features": "Relaxed fit",
+        "style_notes": "Boho chic",
+        "price": "80.00",
+        "retail": "$248",
+        "tags": ["floral", "boho"],
+        "product_category": "Apparel & Accessories > Clothing > Dresses",
+        "department": "Women",
+    }
+
+
+@pytest.mark.anyio
+@patch("services.listing_service.send_pushover")
+@patch("services.listing_service.get_shop_domain", return_value="test-store.myshopify.com")
+@patch("services.listing_service.move_folder_to_listed")
+@patch("services.listing_service.publish_product_to_all_channels", return_value=1)
+@patch("services.listing_service.activate_shopify_session_with_fresh_token")
+@patch("services.listing_service.shopify.Image")
+@patch("services.listing_service.shopify.Variant")
+@patch("services.listing_service.shopify.Product")
+@patch("services.listing_service.update_product_category")
+@patch("services.listing_service.set_category_metafields")
+@patch("services.listing_service.resolve_sku_for_listing")
+@patch("services.listing_service.analyze_images_via_vlm", new_callable=AsyncMock)
+@patch("services.listing_service.get_video_paths_for_folder", return_value=[])
+@patch("services.listing_service.get_image_paths_for_folder", return_value=["img1.jpg"])
+async def test_process_folder_listing_sets_variant_sku_description_and_pushover(
+    mock_images, mock_videos, mock_vlm, mock_resolve_sku, mock_metafields, mock_cat,
+    mock_product_cls, mock_variant_cls, mock_image_cls, mock_session, mock_publish,
+    mock_move, mock_domain, mock_pushover
+):
+    from services.listing_service import process_folder_listing
+    from services.sku import SkuResolution
+
+    mock_vlm.return_value = _sample_vlm_data()
+    mock_resolve_sku.return_value = SkuResolution(sku="DRS-L-XL-2", bag="DRS-L-XL", status="matched")
+
+    mock_product = MagicMock()
+    mock_product.id = 777
+    mock_product.save.return_value = True
+    mock_product.variants = []
+    mock_product_cls.return_value = mock_product
+
+    res = await process_folder_listing("folder-dress")
+
+    variant_kwargs = mock_variant_cls.call_args[0][0]
+    assert variant_kwargs["sku"] == "DRS-L-XL-2"
+    assert mock_product.body_html.endswith(
+        "<div><strong>Retails for:</strong> $248</div>\n<div></div>\n<div>SKU:DRS-L-XL-2</div>"
+    )
+    push_msg = mock_pushover.call_args[0][0]
+    assert "SKU: DRS-L-XL-2" in push_msg
+    assert res["sku"] == "DRS-L-XL-2"
+    assert res["sku_status"] == "matched"
+
+
+@pytest.mark.anyio
+@patch("services.listing_service.send_pushover")
+@patch("services.listing_service.get_shop_domain", return_value="test-store.myshopify.com")
+@patch("services.listing_service.move_folder_to_listed")
+@patch("services.listing_service.publish_product_to_all_channels", return_value=1)
+@patch("services.listing_service.activate_shopify_session_with_fresh_token")
+@patch("services.listing_service.shopify.Image")
+@patch("services.listing_service.shopify.Variant")
+@patch("services.listing_service.shopify.Product")
+@patch("services.listing_service.update_product_category")
+@patch("services.listing_service.set_category_metafields")
+@patch("services.listing_service.resolve_sku_for_listing")
+@patch("services.listing_service.analyze_images_via_vlm", new_callable=AsyncMock)
+@patch("services.listing_service.get_video_paths_for_folder", return_value=[])
+@patch("services.listing_service.get_image_paths_for_folder", return_value=["img1.jpg"])
+async def test_process_folder_listing_unmatched_and_error_non_fatal(
+    mock_images, mock_videos, mock_vlm, mock_resolve_sku, mock_metafields, mock_cat,
+    mock_product_cls, mock_variant_cls, mock_image_cls, mock_session, mock_publish,
+    mock_move, mock_domain, mock_pushover
+):
+    from services.listing_service import process_folder_listing
+    from services.sku import SkuResolution
+
+    mock_vlm.return_value = _sample_vlm_data()
+    mock_product = MagicMock()
+    mock_product.id = 888
+    mock_product.save.return_value = True
+    mock_product.variants = []
+    mock_product_cls.return_value = mock_product
+
+    # Case 1: Unmatched
+    mock_resolve_sku.return_value = SkuResolution(
+        sku=None, bag=None, status="unmatched", reason="No matching bag in spreadsheet"
+    )
+    unmatched_res = await process_folder_listing("folder-unmatched")
+    assert "sku" not in mock_variant_cls.call_args[0][0]
+    assert "SKU:" not in mock_product.body_html
+    assert "⚠️ SKU: None (unmatched)" in mock_pushover.call_args[0][0]
+    assert unmatched_res["sku"] is None
+    assert unmatched_res["sku_status"] == "unmatched"
+
+    # Case 2: Error
+    mock_resolve_sku.return_value = SkuResolution(
+        sku=None, bag=None, status="error", reason="Sheets API down"
+    )
+    err_res = await process_folder_listing("folder-error")
+    assert "sku" not in mock_variant_cls.call_args[0][0]
+    assert "SKU:" not in mock_product.body_html
+    assert "⚠️ SKU: lookup failed (Sheets API down)" in mock_pushover.call_args[0][0]
+    assert err_res["sku"] is None
+    assert err_res["sku_status"] == "error"
+    assert err_res["sku_reason"] == "Sheets API down"
+
+
+@pytest.mark.anyio
+@patch("services.listing_service.resolve_sku_for_listing")
+@patch("services.listing_service.analyze_images_via_vlm", new_callable=AsyncMock)
+@patch("services.listing_service.get_image_paths_for_folder", return_value=["img1.jpg"])
+async def test_preview_folder_listing_data_and_body_html_include_sku(
+    mock_images, mock_vlm, mock_resolve_sku
+):
+    from preview_prompt import build_body_html
+    from services.listing_service import preview_folder_listing_data
+    from services.sku import SkuResolution
+
+    vlm_data = _sample_vlm_data()
+    mock_vlm.return_value = vlm_data
+    mock_resolve_sku.return_value = SkuResolution(sku="DRS-L-XL-2", bag="DRS-L-XL", status="matched")
+
+    preview_res = await preview_folder_listing_data("folder-preview", "prompt text")
+    assert preview_res["sku"] == "DRS-L-XL-2"
+    assert preview_res["sku_status"] == "matched"
+
+    html_with_sku = build_body_html(vlm_data, sku=preview_res["sku"])
+    assert html_with_sku.endswith(
+        "<div><strong>Retails for:</strong> $248</div>\n<div></div>\n<div>SKU:DRS-L-XL-2</div>"
+    )
+
+    html_without_sku = build_body_html(vlm_data, sku=None)
+    assert "SKU:" not in html_without_sku
+
 
 
 

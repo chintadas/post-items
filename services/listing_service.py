@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import shopify
 
@@ -21,6 +22,7 @@ from services.shopify import (
     set_category_metafields,
 )
 from services.notifications import send_pushover
+from services.sku import resolve_sku_for_listing, format_sku_pushover_line
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +35,8 @@ async def process_folder_listing(folder_name: str, item_index: int = 1, total_it
 
     logger.info(f"Found {len(image_paths)} images for folder '{folder_name}': {image_paths}")
     data = await analyze_images_via_vlm(image_paths, generate_dummy=False)
+    sku_result = await asyncio.to_thread(resolve_sku_for_listing, data)
+    resolved_sku = sku_result.sku
 
     activate_shopify_session_with_fresh_token()
     new_product = shopify.Product()
@@ -48,6 +52,8 @@ async def process_folder_listing(folder_name: str, item_index: int = 1, total_it
     ]
     if data.get("retail"):
         body_sections.append(f"<div><strong>Retails for:</strong> {data['retail']}</div>")
+    if resolved_sku:
+        body_sections.append(f"<div>SKU:{resolved_sku}</div>")
     new_product.body_html = "\n<div></div>\n".join(body_sections)
     new_product.vendor = data["brand"]
     product_tags = list(data.get("tags", []))
@@ -60,13 +66,14 @@ async def process_folder_listing(folder_name: str, item_index: int = 1, total_it
     new_product.options = [{"name": "Size"}]
 
     suggested_price = round(float(str(data["price"]).strip().lstrip("$£€¥")) - 0.01, 2)
-    variant = shopify.Variant(
-        {
-            "price": f"{suggested_price:.2f}",
-            "option1": data["size"],
-            "inventory_management": "shopify",
-        }
-    )
+    variant_payload = {
+        "price": f"{suggested_price:.2f}",
+        "option1": data["size"],
+        "inventory_management": "shopify",
+    }
+    if resolved_sku:
+        variant_payload["sku"] = resolved_sku
+    variant = shopify.Variant(variant_payload)
     new_product.variants = [variant]
 
     if not new_product.save():
@@ -145,9 +152,23 @@ async def process_folder_listing(folder_name: str, item_index: int = 1, total_it
     shop_domain = get_shop_domain(SHOPIFY_SHOP_URL)
     store_name = shop_domain.split(".")[0]
     admin_url = f"https://admin.shopify.com/store/{store_name}/products/{new_product.id}"
-    msg = f"✅ {item_index}/{total_items} Published: {data['title']} as a draft.\n{admin_url}"
+    sku_line = format_sku_pushover_line(sku_result)
+    msg_lines = [f"✅ {item_index}/{total_items} Published: {data['title']} as a draft."]
+    if sku_line:
+        msg_lines.append(sku_line)
+    msg_lines.append(admin_url)
+    msg = "\n".join(msg_lines)
     send_pushover(msg)
-    return {"status": "success", "product_id": new_product.id, "title": data["title"]}
+    result = {
+        "status": "success",
+        "product_id": new_product.id,
+        "title": data["title"],
+        "sku": resolved_sku,
+        "sku_status": sku_result.status,
+    }
+    if sku_result.reason:
+        result["sku_reason"] = sku_result.reason
+    return result
 
 async def preview_folder_listing_data(folder_name: str, prompt: str) -> dict:
     """Runs prompt + images through Gemini and returns parsed listing JSON only."""
@@ -161,9 +182,15 @@ async def preview_folder_listing_data(folder_name: str, prompt: str) -> dict:
         generate_dummy=False,
         prompt_override=prompt,
     )
-    return {
+    sku_result = await asyncio.to_thread(resolve_sku_for_listing, data)
+    result = {
         "status": "success",
         "folder_name": folder_name,
         "image_count": len(image_paths),
         "product_data": data,
+        "sku": sku_result.sku,
+        "sku_status": sku_result.status,
     }
+    if sku_result.reason:
+        result["sku_reason"] = sku_result.reason
+    return result

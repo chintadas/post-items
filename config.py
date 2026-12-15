@@ -12,6 +12,8 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 PUSHOVER_USER_KEY = os.getenv("PUSHOVER_USER_KEY")
 PUSHOVER_API_TOKEN = os.getenv("PUSHOVER_API_TOKEN")
 API_AUTH_KEY = os.getenv("API_AUTH_KEY")
+SKU_SPREADSHEET_ID = os.getenv("SKU_SPREADSHEET_ID")
+SKU_SHEET_NAME = os.getenv("SKU_SHEET_NAME", "Sheet1")
 
 def validate_required_config() -> None:
     """Fail fast with a clear message when required config is missing."""
