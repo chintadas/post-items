@@ -1040,6 +1040,29 @@ def test_build_sku_match_prompt_includes_tnk_rules_and_live_bags():
     assert '"TNK-S-M"' in prompt
 
 
+def test_build_sku_match_prompt_includes_lou_rules():
+    from services.sku import build_sku_match_prompt
+
+    prompt = build_sku_match_prompt(
+        {
+            "title": "Soft Cotton Lounge Pants Size M",
+            "product_category": "Apparel & Accessories > Clothing > Sleepwear & Loungewear",
+            "size": "M",
+            "description": "Relaxed drawstring pajama lounge pants",
+        },
+        ["LOU-L-XL", "LOU-S-M", "PNT-S-M"],
+    )
+
+    assert (
+        "- LOU: Lounge pants, pajamas, sleepwear "
+        "(including pajama pants, pajama tops, pajama shorts, and pajama sets)"
+    ) in prompt
+    assert "- PNT: Pants, trousers, leggings (excluding jeans, lounge pants, and pajama pants)" in prompt
+    assert "(such as JNS, LOU, TSRT, TNK, etc.)" in prompt
+    assert '"LOU-S-M"' in prompt
+    assert '"LOU-L-XL"' in prompt
+
+
 def test_resolve_sku_for_listing_skipped_when_unconfigured(monkeypatch):
     import config
     from services.sku import resolve_sku_for_listing
