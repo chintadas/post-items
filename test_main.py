@@ -617,10 +617,10 @@ def test_publish_product_to_all_channels_fetches_publications_by_default(mock_gq
 @patch("services.listing_service.shopify.Variant")
 @patch("services.listing_service.shopify.Product")
 @patch("services.listing_service.analyze_images_via_vlm", new_callable=AsyncMock)
-@patch("services.listing_service.get_video_paths_for_folder", return_value=[])
-@patch("services.listing_service.get_image_paths_for_folder", return_value=["img1.jpg"])
+@patch("services.listing_service.download_images", return_value={"img1.jpg": b"fake-jpeg"})
+@patch("services.listing_service.get_media_paths_for_folder", return_value=(["img1.jpg"], []))
 async def test_process_folder_listing_pushover_message(
-    mock_images, mock_videos, mock_vlm, mock_product_cls, mock_variant_cls, mock_image_cls,
+    mock_media, mock_download, mock_vlm, mock_product_cls, mock_variant_cls, mock_image_cls,
     mock_shopify_session, mock_ensure_size, mock_signed_url, mock_publish, mock_move, mock_shop_domain, mock_pushover
 ):
     from services.listing_service import process_folder_listing
@@ -712,10 +712,10 @@ def test_set_category_metafields_department_and_source():
 @patch("services.listing_service.update_product_category")
 @patch("services.listing_service.set_category_metafields")
 @patch("services.listing_service.analyze_images_via_vlm", new_callable=AsyncMock)
-@patch("services.listing_service.get_video_paths_for_folder", return_value=[])
-@patch("services.listing_service.get_image_paths_for_folder", return_value=["img1.jpg"])
+@patch("services.listing_service.download_images", return_value={"img1.jpg": b"fake-jpeg"})
+@patch("services.listing_service.get_media_paths_for_folder", return_value=(["img1.jpg"], []))
 async def test_process_folder_listing_department_and_source_tags(
-    mock_images, mock_videos, mock_vlm, mock_set_metafields, mock_update_category,
+    mock_media, mock_download, mock_vlm, mock_set_metafields, mock_update_category,
     mock_set_inventory, mock_customs, mock_product_cls, mock_variant_cls, mock_image_cls,
     mock_shopify_session, mock_ensure_size, mock_signed_url, mock_publish, mock_move, mock_shop_domain, mock_pushover
 ):
@@ -1196,10 +1196,10 @@ def _sample_vlm_data():
 @patch("services.listing_service.set_category_metafields")
 @patch("services.listing_service.resolve_sku_for_listing")
 @patch("services.listing_service.analyze_images_via_vlm", new_callable=AsyncMock)
-@patch("services.listing_service.get_video_paths_for_folder", return_value=[])
-@patch("services.listing_service.get_image_paths_for_folder", return_value=["img1.jpg"])
+@patch("services.listing_service.download_images", return_value={"img1.jpg": b"fake-jpeg"})
+@patch("services.listing_service.get_media_paths_for_folder", return_value=(["img1.jpg"], []))
 async def test_process_folder_listing_sets_variant_sku_description_and_pushover(
-    mock_images, mock_videos, mock_vlm, mock_resolve_sku, mock_metafields, mock_cat,
+    mock_media, mock_download, mock_vlm, mock_resolve_sku, mock_metafields, mock_cat,
     mock_product_cls, mock_variant_cls, mock_image_cls, mock_session, mock_ensure_size,
     mock_signed_url, mock_publish, mock_move, mock_domain, mock_pushover
 ):
@@ -1243,10 +1243,10 @@ async def test_process_folder_listing_sets_variant_sku_description_and_pushover(
 @patch("services.listing_service.set_category_metafields")
 @patch("services.listing_service.resolve_sku_for_listing")
 @patch("services.listing_service.analyze_images_via_vlm", new_callable=AsyncMock)
-@patch("services.listing_service.get_video_paths_for_folder", return_value=[])
-@patch("services.listing_service.get_image_paths_for_folder", return_value=["img1.jpg"])
+@patch("services.listing_service.download_images", return_value={"img1.jpg": b"fake-jpeg"})
+@patch("services.listing_service.get_media_paths_for_folder", return_value=(["img1.jpg"], []))
 async def test_process_folder_listing_unmatched_and_error_non_fatal(
-    mock_images, mock_videos, mock_vlm, mock_resolve_sku, mock_metafields, mock_cat,
+    mock_media, mock_download, mock_vlm, mock_resolve_sku, mock_metafields, mock_cat,
     mock_product_cls, mock_variant_cls, mock_image_cls, mock_session, mock_ensure_size,
     mock_signed_url, mock_publish, mock_move, mock_domain, mock_pushover
 ):
@@ -1400,6 +1400,160 @@ def test_classify_images_uses_json_mime_type_explicit_bucket_and_handles_none_te
         mock_gen.return_value = MagicMock(text=None)
         with pytest.raises(ValueError):
             classify_images(["folder/img1.jpg"], bucket=mock_bucket)
+
+
+# --- Phase 2 Single-Download Tests ---
+
+def _make_image_bytes(fmt: str = "JPEG") -> bytes:
+    import io
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (4, 4), color=(120, 40, 200)).save(buf, format=fmt)
+    return buf.getvalue()
+
+
+def test_get_media_paths_for_folder_lists_bucket_once():
+    from services.gcs import get_media_paths_for_folder
+
+    def _blob(name):
+        b = MagicMock()
+        b.name = name
+        return b
+
+    mock_bucket = MagicMock()
+    mock_bucket.list_blobs.return_value = [
+        _blob("folder-a/front.JPG"),
+        _blob("folder-a/detail.png"),
+        _blob("folder-a/clip.MOV"),
+        _blob("folder-a/clip2.mp4"),
+        _blob("folder-a/notes.txt"),
+    ]
+
+    with patch("services.gcs.get_bucket", return_value=mock_bucket):
+        images, videos = get_media_paths_for_folder("folder-a")
+
+    mock_bucket.list_blobs.assert_called_once_with(prefix="folder-a/")
+    assert images == ["folder-a/front.JPG", "folder-a/detail.png"]
+    assert videos == ["folder-a/clip.MOV", "folder-a/clip2.mp4"]
+
+
+def test_ensure_image_size_limit_uses_provided_bytes_without_downloading():
+    from services.gcs import ensure_image_size_limit
+
+    png_bytes = _make_image_bytes("PNG")
+    mock_blob = MagicMock()
+    mock_bucket = MagicMock()
+    mock_bucket.blob.return_value = mock_blob
+
+    with patch("services.gcs.get_bucket", return_value=mock_bucket):
+        ensure_image_size_limit("folder-a/detail.png", image_data=png_bytes)
+
+    mock_blob.download_as_bytes.assert_not_called()
+    mock_blob.upload_from_string.assert_called_once()
+    assert mock_blob.upload_from_string.call_args.kwargs["content_type"] == "image/jpeg"
+
+
+@pytest.mark.anyio
+async def test_gemini_uses_preloaded_bytes_and_accurate_mime_types():
+    from services.gemini import analyze_images_via_vlm, classify_images
+
+    preloaded = {
+        "folder/img1.jpg": b"jpg-bytes",
+        "folder/img2.png": b"png-bytes",
+    }
+
+    with patch("services.gemini.get_bucket") as mock_get_bucket, \
+         patch("services.gemini.client.models.generate_content") as mock_gen:
+        mock_gen.side_effect = [
+            MagicMock(text='{"title": "Silk Top"}'),
+            MagicMock(text='[{"index": 0, "category": "model", "view": "front"}, {"index": 1, "category": "tag", "view": "other"}]'),
+        ]
+
+        vlm_res = await analyze_images_via_vlm(
+            ["folder/img1.jpg", "folder/img2.png"],
+            image_bytes_by_path=preloaded,
+        )
+        cls_res = classify_images(
+            ["folder/img1.jpg", "folder/img2.png"],
+            image_bytes_by_path=preloaded,
+        )
+
+    mock_get_bucket.assert_not_called()
+    assert vlm_res == {"title": "Silk Top"}
+    assert len(cls_res) == 2
+
+    vlm_parts = mock_gen.call_args_list[0].kwargs["contents"][1:]
+    assert [p.inline_data.mime_type for p in vlm_parts] == ["image/jpeg", "image/png"]
+    assert [p.inline_data.data for p in vlm_parts] == [b"jpg-bytes", b"png-bytes"]
+
+    cls_parts = [c for c in mock_gen.call_args_list[1].kwargs["contents"] if hasattr(c, "inline_data")]
+    assert [p.inline_data.mime_type for p in cls_parts] == ["image/jpeg", "image/png"]
+    assert [p.inline_data.data for p in cls_parts] == [b"jpg-bytes", b"png-bytes"]
+
+
+@pytest.mark.anyio
+@patch("services.listing_service.send_pushover")
+@patch("services.listing_service.get_shop_domain", return_value="test-store.myshopify.com")
+@patch("services.listing_service.move_folder_to_listed")
+@patch("services.listing_service.publish_product_to_all_channels", return_value=1)
+@patch("services.listing_service.update_product_category")
+@patch("services.listing_service.set_category_metafields")
+@patch("services.listing_service.activate_shopify_session_with_fresh_token")
+@patch("services.listing_service.shopify.Image")
+@patch("services.listing_service.shopify.Variant")
+@patch("services.listing_service.shopify.Product")
+@patch("services.listing_service.resolve_sku_for_listing")
+async def test_process_folder_listing_downloads_each_image_once(
+    mock_resolve_sku, mock_product_cls, mock_variant_cls, mock_image_cls,
+    mock_session, mock_metafields, mock_cat, mock_publish, mock_move, mock_domain, mock_pushover
+):
+    import json
+    from services.listing_service import process_folder_listing
+    from services.sku import SkuResolution
+
+    paths = ["folder-single/img1.jpg", "folder-single/img2.png"]
+    raw_bytes = {
+        "folder-single/img1.jpg": _make_image_bytes("JPEG"),
+        "folder-single/img2.png": _make_image_bytes("PNG"),
+    }
+
+    blobs_by_path = {}
+    for path in paths:
+        blob = MagicMock()
+        blob.name = path
+        blob.download_as_bytes.return_value = raw_bytes[path]
+        blob.generate_signed_url.return_value = f"https://signed.example.com/{path}"
+        blobs_by_path[path] = blob
+
+    mock_bucket = MagicMock()
+    mock_bucket.list_blobs.return_value = [blobs_by_path[p] for p in paths]
+    mock_bucket.blob.side_effect = lambda p: blobs_by_path[p]
+
+    mock_product = MagicMock()
+    mock_product.id = 555
+    mock_product.save.return_value = True
+    mock_product.variants = []
+    mock_product_cls.return_value = mock_product
+    mock_resolve_sku.return_value = SkuResolution(sku=None, bag=None, status="skipped")
+
+    with patch("services.gcs.get_bucket", return_value=mock_bucket), \
+         patch("services.gemini.client.models.generate_content") as mock_gen:
+        mock_gen.side_effect = [
+            MagicMock(text=json.dumps(_sample_vlm_data())),
+            MagicMock(text=json.dumps([
+                {"index": 0, "category": "tag", "view": "other"},
+                {"index": 1, "category": "model", "view": "front"},
+            ])),
+        ]
+        res = await process_folder_listing("folder-single")
+
+    assert res["status"] == "success"
+    mock_bucket.list_blobs.assert_called_once_with(prefix="folder-single/")
+    for path in paths:
+        assert blobs_by_path[path].download_as_bytes.call_count == 1
+        assert blobs_by_path[path].upload_from_string.call_count == 1
+        assert blobs_by_path[path].generate_signed_url.call_count == 1
 
 
 

@@ -4,10 +4,11 @@ import shopify
 
 from config import SHOPIFY_SHOP_URL
 from services.gcs import (
-    get_image_paths_for_folder,
-    get_video_paths_for_folder,
+    download_images,
     ensure_image_size_limit,
     generate_signed_url,
+    get_image_paths_for_folder,
+    get_media_paths_for_folder,
     move_folder_to_listed,
 )
 from services.gemini import analyze_images_via_vlm, sort_images_for_posting
@@ -29,13 +30,13 @@ logger = logging.getLogger(__name__)
 
 async def process_folder_listing(folder_name: str, item_index: int = 1, total_items: int = 1) -> dict:
     """Lists one folder to Shopify and returns operation metadata."""
-    image_paths = get_image_paths_for_folder(folder_name)
+    image_paths, video_paths = get_media_paths_for_folder(folder_name)
     if not image_paths:
         raise ValueError("No images found in that folder.")
-    video_paths = get_video_paths_for_folder(folder_name)
 
     logger.info(f"Found {len(image_paths)} images for folder '{folder_name}': {image_paths}")
-    data = await analyze_images_via_vlm(image_paths)
+    image_bytes_by_path = download_images(image_paths)
+    data = await analyze_images_via_vlm(image_paths, image_bytes_by_path=image_bytes_by_path)
     sku_result = await asyncio.to_thread(resolve_sku_for_listing, data)
     resolved_sku = sku_result.sku
 
@@ -107,10 +108,13 @@ async def process_folder_listing(folder_name: str, item_index: int = 1, total_it
     # Attempting to add many images in the initial product.save() 
     # can cause silent failures or dropped images.
     # Order: mannequin front/side/back (or flat front/back), then tags, then the rest.
-    ordered_image_paths = await sort_images_for_posting(image_paths)
+    ordered_image_paths = await sort_images_for_posting(
+        image_paths,
+        image_bytes_by_path=image_bytes_by_path,
+    )
     for path in ordered_image_paths:
         try:
-            ensure_image_size_limit(path)
+            ensure_image_size_limit(path, image_data=image_bytes_by_path.pop(path, None))
         except Exception as e:
             logger.warning(f"Error checking/resizing image {path}: {e}")
 

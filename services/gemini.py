@@ -49,19 +49,40 @@ class InvalidLLMJsonError(ValueError):
         )
 
 
+def _image_mime_type(path: str) -> str:
+    """Returns the image MIME type from a blob path extension."""
+    return "image/png" if path.lower().endswith(".png") else "image/jpeg"
+
+
+def _resolve_image_bytes(
+    gcs_paths: List[str],
+    image_bytes_by_path: dict[str, bytes] | None = None,
+    bucket=None,
+) -> dict[str, bytes]:
+    """Returns {path: bytes} for gcs_paths, downloading only paths not already preloaded."""
+    resolved = dict(image_bytes_by_path) if image_bytes_by_path else {}
+    missing_paths = [path for path in gcs_paths if path not in resolved]
+    if missing_paths:
+        gcs_bucket = bucket or get_bucket()
+        for path in missing_paths:
+            resolved[path] = gcs_bucket.blob(path).download_as_bytes()
+    return resolved
+
+
 async def analyze_images_via_vlm(
     gcs_paths: List[str],
     prompt_override: str | None = None,
     max_retries: int = 2,
+    image_bytes_by_path: dict[str, bytes] | None = None,
 ):
     """Sends GCS image paths to Gemini for structured listing data."""
     prompt = prompt_override.strip() if prompt_override else DEFAULT_LISTING_PROMPT
-    gcs_bucket = get_bucket()
+    resolved_bytes = _resolve_image_bytes(gcs_paths, image_bytes_by_path=image_bytes_by_path)
 
     # Construct parts for the model once so retries do not re-download images.
     contents = [prompt]
     for path in gcs_paths:
-        contents.append(types.Part.from_bytes(mime_type="image/jpeg", data=gcs_bucket.blob(path).download_as_bytes()))
+        contents.append(types.Part.from_bytes(mime_type=_image_mime_type(path), data=resolved_bytes[path]))
         logger.info(f"Added image for analysis: {path}")
 
     total_attempts = max_retries + 1
@@ -164,13 +185,22 @@ def order_image_paths(gcs_paths: List[str], classifications: list) -> List[str]:
     return [gcs_paths[i] for i in sorted(range(len(gcs_paths)), key=key)]
 
 
-def classify_images(gcs_paths: List[str], prompt_override: str | None = None, bucket=None) -> list:
+def classify_images(
+    gcs_paths: List[str],
+    prompt_override: str | None = None,
+    bucket=None,
+    image_bytes_by_path: dict[str, bytes] | None = None,
+) -> list:
     """Sends the images to Gemini and returns [{index, category, view}, ...]. Raises on failure."""
-    gcs_bucket = bucket or get_bucket()
+    resolved_bytes = _resolve_image_bytes(
+        gcs_paths,
+        image_bytes_by_path=image_bytes_by_path,
+        bucket=bucket,
+    )
     contents = [prompt_override.strip() if prompt_override else ORDER_PROMPT]
     for i, path in enumerate(gcs_paths):
         contents.append(f"Image {i}:")
-        contents.append(types.Part.from_bytes(mime_type="image/jpeg", data=gcs_bucket.blob(path).download_as_bytes()))
+        contents.append(types.Part.from_bytes(mime_type=_image_mime_type(path), data=resolved_bytes[path]))
     response = client.models.generate_content(
         model=config.GEMINI_MODEL,
         contents=contents,
@@ -180,7 +210,10 @@ def classify_images(gcs_paths: List[str], prompt_override: str | None = None, bu
     return json.loads(clean_json)
 
 
-async def sort_images_for_posting(gcs_paths: List[str]) -> List[str]:
+async def sort_images_for_posting(
+    gcs_paths: List[str],
+    image_bytes_by_path: dict[str, bytes] | None = None,
+) -> List[str]:
     """Uses Gemini to classify images and returns them in posting order.
 
     Falls back to the original order if classification fails.
@@ -188,7 +221,10 @@ async def sort_images_for_posting(gcs_paths: List[str]) -> List[str]:
     if len(gcs_paths) < 2:
         return list(gcs_paths)
     try:
-        ordered = order_image_paths(gcs_paths, classify_images(gcs_paths))
+        ordered = order_image_paths(
+            gcs_paths,
+            classify_images(gcs_paths, image_bytes_by_path=image_bytes_by_path),
+        )
         logger.info(f"Image posting order: {ordered}")
         return ordered
     except Exception as e:

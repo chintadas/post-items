@@ -12,6 +12,9 @@ logger = logging.getLogger(__name__)
 _storage_client = None
 _buckets: dict[str, storage.Bucket] = {}
 
+IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png")
+VIDEO_EXTENSIONS = (".mov", ".mp4")
+
 
 def get_storage_client() -> storage.Client:
     """Lazily initializes and caches the GCS storage client."""
@@ -29,13 +32,19 @@ def get_bucket(bucket_name: str | None = None) -> storage.Bucket:
     return _buckets[resolved_name]
 
 
-def ensure_image_size_limit(blob_name: str, max_megapixels: float = 19.5) -> None:
+def ensure_image_size_limit(
+    blob_name: str,
+    max_megapixels: float = 19.5,
+    image_data: bytes | None = None,
+) -> None:
     """
-    Downloads image from GCS, strips all hidden metadata (including MPO formats),
-    resizes if it exceeds max_megapixels, and overwrites the blob in GCS.
+    Cleans hidden metadata (including MPO formats), resizes if the image exceeds
+    max_megapixels, and overwrites the blob in GCS. Downloads from GCS only when
+    image_data is not supplied.
     """
     blob = get_bucket().blob(blob_name)
-    image_data = blob.download_as_bytes()
+    if image_data is None:
+        image_data = blob.download_as_bytes()
     
     with Image.open(io.BytesIO(image_data)) as img:
         # Apply any EXIF rotation physically to the pixels before stripping metadata
@@ -81,18 +90,31 @@ def generate_signed_url(blob_name: str, bust_cache: bool = False):
         kwargs["query_parameters"] = {"_bust": str(int(time.time()))}
         
     return blob.generate_signed_url(**kwargs)
-def get_image_paths_for_folder(folder_name: str) -> List[str]:
-    """Returns image blob paths for a given top-level folder."""
+def get_media_paths_for_folder(folder_name: str) -> tuple[List[str], List[str]]:
+    """Lists a folder once and returns (image_paths, video_paths)."""
     prefix = f"{folder_name}/"
     blobs = list(get_bucket().list_blobs(prefix=prefix))
-    image_paths = [b.name for b in blobs if b.name.lower().endswith((".jpg", ".jpeg", ".png"))]
+    image_paths = [b.name for b in blobs if b.name.lower().endswith(IMAGE_EXTENSIONS)]
+    video_paths = [b.name for b in blobs if b.name.lower().endswith(VIDEO_EXTENSIONS)]
+    return image_paths, video_paths
+
+
+def get_image_paths_for_folder(folder_name: str) -> List[str]:
+    """Returns image blob paths for a given top-level folder."""
+    image_paths, _ = get_media_paths_for_folder(folder_name)
     return image_paths
+
 
 def get_video_paths_for_folder(folder_name: str) -> List[str]:
     """Returns video blob paths for a given top-level folder."""
-    prefix = f"{folder_name}/"
-    blobs = list(get_bucket().list_blobs(prefix=prefix))
-    return [b.name for b in blobs if b.name.lower().endswith((".mov",))]
+    _, video_paths = get_media_paths_for_folder(folder_name)
+    return video_paths
+
+
+def download_images(blob_names: List[str], bucket=None) -> dict[str, bytes]:
+    """Downloads each GCS image blob once and returns a {path: bytes} mapping."""
+    gcs_bucket = bucket or get_bucket()
+    return {path: gcs_bucket.blob(path).download_as_bytes() for path in blob_names}
 def move_folder_to_listed(folder_name: str) -> None:
     """Moves all blobs under folder_name/ to listed/folder_name/."""
     gcs_bucket = get_bucket()
