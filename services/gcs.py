@@ -9,15 +9,32 @@ from config import GCS_BUCKET_NAME
 
 logger = logging.getLogger(__name__)
 
-storage_client = storage.Client()
-bucket = storage_client.bucket(GCS_BUCKET_NAME)
+_storage_client = None
+_buckets: dict[str, storage.Bucket] = {}
+
+
+def get_storage_client() -> storage.Client:
+    """Lazily initializes and caches the GCS storage client."""
+    global _storage_client
+    if _storage_client is None:
+        _storage_client = storage.Client()
+    return _storage_client
+
+
+def get_bucket(bucket_name: str | None = None) -> storage.Bucket:
+    """Lazily retrieves and caches a GCS bucket handle."""
+    resolved_name = bucket_name or GCS_BUCKET_NAME
+    if resolved_name not in _buckets:
+        _buckets[resolved_name] = get_storage_client().bucket(resolved_name)
+    return _buckets[resolved_name]
+
 
 def ensure_image_size_limit(blob_name: str, max_megapixels: float = 19.5) -> None:
     """
     Downloads image from GCS, strips all hidden metadata (including MPO formats),
     resizes if it exceeds max_megapixels, and overwrites the blob in GCS.
     """
-    blob = bucket.blob(blob_name)
+    blob = get_bucket().blob(blob_name)
     image_data = blob.download_as_bytes()
     
     with Image.open(io.BytesIO(image_data)) as img:
@@ -53,7 +70,7 @@ def ensure_image_size_limit(blob_name: str, max_megapixels: float = 19.5) -> Non
 
 def generate_signed_url(blob_name: str, bust_cache: bool = False):
     """Generates a 15-minute temporary link for Shopify to fetch the image."""
-    blob = bucket.blob(blob_name)
+    blob = get_bucket().blob(blob_name)
     kwargs = {
         "version": "v4",
         "expiration": timedelta(minutes=15),
@@ -67,30 +84,31 @@ def generate_signed_url(blob_name: str, bust_cache: bool = False):
 def get_image_paths_for_folder(folder_name: str) -> List[str]:
     """Returns image blob paths for a given top-level folder."""
     prefix = f"{folder_name}/"
-    blobs = list(bucket.list_blobs(prefix=prefix))
+    blobs = list(get_bucket().list_blobs(prefix=prefix))
     image_paths = [b.name for b in blobs if b.name.lower().endswith((".jpg", ".jpeg", ".png"))]
     return image_paths
 
 def get_video_paths_for_folder(folder_name: str) -> List[str]:
     """Returns video blob paths for a given top-level folder."""
     prefix = f"{folder_name}/"
-    blobs = list(bucket.list_blobs(prefix=prefix))
+    blobs = list(get_bucket().list_blobs(prefix=prefix))
     return [b.name for b in blobs if b.name.lower().endswith((".mov",))]
 def move_folder_to_listed(folder_name: str) -> None:
     """Moves all blobs under folder_name/ to listed/folder_name/."""
+    gcs_bucket = get_bucket()
     source_prefix = f"{folder_name}/"
     destination_prefix = f"listed/{folder_name}/"
-    blobs = list(bucket.list_blobs(prefix=source_prefix))
+    blobs = list(gcs_bucket.list_blobs(prefix=source_prefix))
 
     for blob in blobs:
         destination_name = blob.name.replace(source_prefix, destination_prefix, 1)
-        bucket.copy_blob(blob, bucket, destination_name)
+        gcs_bucket.copy_blob(blob, gcs_bucket, destination_name)
         blob.delete()
 
 def get_pending_folders() -> List[str]:
     """Returns top-level folders that are not already in listed/."""
     folder_names = set()
-    blobs = bucket.list_blobs(delimiter="/")
+    blobs = get_bucket().list_blobs(delimiter="/")
     # We must consume the iterator to populate the prefixes attribute
     list(blobs)
     for prefix in blobs.prefixes:

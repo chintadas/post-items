@@ -17,7 +17,7 @@ from config import (
     SHOPIFY_SHOP_URL,
     SHOPIFY_API_VERSION,
 )
-from services.gcs import bucket, generate_signed_url
+from services.gcs import get_bucket
 
 def get_shop_domain(shop_url: str) -> str:
     """Normalizes SHOPIFY_SHOP_URL into a bare shop domain."""
@@ -132,7 +132,7 @@ def upload_videos_to_shopify(product_id: int, video_paths: List[str]) -> None:
         mime_type = "video/quicktime" if filename.lower().endswith(".mov") else "video/mp4"
         
         logger.info(f"Downloading video from GCS for staging: {path}")
-        blob = bucket.blob(path)
+        blob = get_bucket().blob(path)
         video_bytes = blob.download_as_bytes()
         file_size_str = str(len(video_bytes))
         
@@ -290,7 +290,6 @@ def set_inventory_quantity(inventory_item_id: int, quantity: int = 1) -> None:
     location_gid = f"gid://shopify/Location/{locations[0].id}"
     inventory_item_gid = f"gid://shopify/InventoryItem/{inventory_item_id}"
     
-    import uuid
     idempotency_key = str(uuid.uuid4())
     
     mutation = f"""
@@ -354,25 +353,14 @@ def update_inventory_item_customs(inventory_item_id: int, country_code: str = "U
     else:
         logger.info(f"Successfully set country of origin to '{country_code}' for inventory item {inventory_item_id}")
 
-def update_product_category(product_id: int, category_string: str) -> None:
+def update_product_category(product_id: int, category_string: str, title: Optional[str] = None) -> None:
     """Sets the Shopify product category (taxonomy) using the modern 2026-04 GraphQL API."""
     if not category_string:
         return
 
     product_gid = f"gid://shopify/Product/{product_id}"
 
-    # 1. Fetch product details to use as search context
-    product_query = """
-    query GetProductDetails($id: ID!) {
-      product(id: $id) {
-        title
-      }
-    }
-    """
-    product_payload = run_graphql_query(product_query, {"id": product_gid})
-    title = product_payload.get("data", {}).get("product", {}).get("title", "")
-
-    # 2. Resolve the category using the modern 'taxonomy' query
+    # Resolve the category using the modern 'taxonomy' query
     # We try the full breadcrumb, then the leaf category, then the product title.
     taxonomy_query = """
     query ResolveTaxonomy($search: String!) {
@@ -415,9 +403,20 @@ def update_product_category(product_id: int, category_string: str) -> None:
         leaf = category_string.split(" > ")[-1].strip()
         target_node = search_taxonomy(leaf)
 
-    # Try 3: Product title
+    # Try 3: Product title (lazily fetch from Shopify only if caller did not provide it)
     if not target_node:
-        target_node = search_taxonomy(title)
+        resolved_title = title
+        if resolved_title is None:
+            product_query = """
+            query GetProductDetails($id: ID!) {
+              product(id: $id) {
+                title
+              }
+            }
+            """
+            product_payload = run_graphql_query(product_query, {"id": product_gid})
+            resolved_title = product_payload.get("data", {}).get("product", {}).get("title", "")
+        target_node = search_taxonomy(resolved_title)
 
     if not target_node:
         logger.warning(f"Failed to resolve Shopify taxonomy category for product {product_id} after all attempts.")
@@ -612,7 +611,6 @@ def set_category_metafields(
             # Standard Category Metafields like Target Gender are often list.metaobject_reference
             # Note: The key is target-gender (hyphen), not target_gender (underscore)
             metafields.append({
-                "ownerId": product_gid,
                 "namespace": "shopify",
                 "key": "target-gender",
                 "value": json.dumps([gender_gid]),
@@ -634,7 +632,6 @@ def set_category_metafields(
             size_gid = resolve_metaobject_gid(size_type, size)
             if size_gid:
                 metafields.append({
-                    "ownerId": product_gid,
                     "namespace": "shopify",
                     "key": metafield_key,
                     "value": json.dumps([size_gid]),
@@ -647,7 +644,6 @@ def set_category_metafields(
     # 3. Add Custom Retail Price Metafield
     if retail:
         metafields.append({
-            "ownerId": product_gid,
             "namespace": "custom",
             "key": "retail_price",
             "value": str(retail),
@@ -658,7 +654,6 @@ def set_category_metafields(
     # 4. Add Custom Department Metafield
     if department:
         metafields.append({
-            "ownerId": product_gid,
             "namespace": "custom",
             "key": "department",
             "value": str(department),
@@ -669,7 +664,6 @@ def set_category_metafields(
     # 5. Add Custom Source Metafield
     if source:
         metafields.append({
-            "ownerId": product_gid,
             "namespace": "custom",
             "key": "source",
             "value": str(source),
@@ -700,22 +694,11 @@ def set_category_metafields(
       }
     }
     """
-    
-    # We need to format metafields for ProductInput which uses 'metafields' field
-    # ProductInput metafields don't need 'ownerId' inside each metafield object
-    product_metafields = []
-    for m in metafields:
-        product_metafields.append({
-            "namespace": m["namespace"],
-            "key": m["key"],
-            "value": m["value"],
-            "type": m["type"]
-        })
 
     variables = {
         "input": {
             "id": product_gid,
-            "metafields": product_metafields
+            "metafields": metafields
         }
     }
 
@@ -840,8 +823,6 @@ def publish_unpublished_active_products(dry_run: bool = True) -> dict:
     while True:
         page += 1
         payload = run_graphql_query(list_query, {"cursor": cursor, "search": search})
-        if payload.get("errors"):
-            logger.error(f"GraphQL errors on page {page}: {payload['errors']}")
         products = payload.get("data", {}).get("products", {})
         nodes = products.get("nodes", [])
         returned_total += len(nodes)

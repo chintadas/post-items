@@ -1,15 +1,20 @@
 import logging
 import requests
-from config import PUSHOVER_API_TOKEN, PUSHOVER_USER_KEY
+import config
 
 logger = logging.getLogger(__name__)
 
+
 def send_pushover(message: str):
     """Sends a push notification to your iPhone."""
+    if not config.PUSHOVER_API_TOKEN or not config.PUSHOVER_USER_KEY:
+        logger.info("Pushover credentials not configured; skipping notification.")
+        return
+
     url = "https://api.pushover.net/1/messages.json"
     data = {
-        "token": PUSHOVER_API_TOKEN,
-        "user": PUSHOVER_USER_KEY,
+        "token": config.PUSHOVER_API_TOKEN,
+        "user": config.PUSHOVER_USER_KEY,
         "message": message
     }
     try:

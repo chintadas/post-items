@@ -21,6 +21,7 @@ from services.shopify import (
     update_product_category,
     set_category_metafields,
 )
+from services.formatting import build_product_body_html
 from services.notifications import send_pushover
 from services.sku import resolve_sku_for_listing, format_sku_pushover_line
 
@@ -34,27 +35,14 @@ async def process_folder_listing(folder_name: str, item_index: int = 1, total_it
     video_paths = get_video_paths_for_folder(folder_name)
 
     logger.info(f"Found {len(image_paths)} images for folder '{folder_name}': {image_paths}")
-    data = await analyze_images_via_vlm(image_paths, generate_dummy=False)
+    data = await analyze_images_via_vlm(image_paths)
     sku_result = await asyncio.to_thread(resolve_sku_for_listing, data)
     resolved_sku = sku_result.sku
 
     activate_shopify_session_with_fresh_token()
     new_product = shopify.Product()
     new_product.title = data["title"]
-    body_sections = [
-        f"<div>{data['description']}</div>",
-        f"<div><strong>Size:</strong> {data['size']}</div>",
-        f"<div><strong>Approximate Measurements:</strong></div><div>{data['measurements']}</div>",
-        f"<div><strong>Material:</strong></div><div>{data['material']}</div>",
-        f"<div><strong>Fit & Features:</strong></div><div>{data['fit_and_features']}</div>",
-        f"<div><strong>Style Notes:</strong></div><div>{data['style_notes']}</div>",
-        f"<div class='usually-ships'>Usually ships within 24 hours.</div>",
-    ]
-    if data.get("retail"):
-        body_sections.append(f"<div><strong>Retails for:</strong> {data['retail']}</div>")
-    if resolved_sku:
-        body_sections.append(f"<div>SKU:{resolved_sku}</div>")
-    new_product.body_html = "\n<div></div>\n".join(body_sections)
+    new_product.body_html = build_product_body_html(data, sku=resolved_sku)
     new_product.vendor = data["brand"]
     product_tags = list(data.get("tags", []))
     product_tags.extend(["Preloved", "Source: Preloved"])
@@ -97,7 +85,11 @@ async def process_folder_listing(folder_name: str, item_index: int = 1, total_it
 
     # Set the Shopify product category (standardized taxonomy)
     try:
-        update_product_category(new_product.id, data["product_category"])
+        update_product_category(
+            new_product.id,
+            data["product_category"],
+            title=data.get("title"),
+        )
         # After category is set, we can set the specific category metafields
         set_category_metafields(
             product_id=new_product.id,
@@ -179,7 +171,6 @@ async def preview_folder_listing_data(folder_name: str, prompt: str) -> dict:
     logger.info(f"Previewing LLM output for folder '{folder_name}' with {len(image_paths)} images.")
     data = await analyze_images_via_vlm(
         image_paths,
-        generate_dummy=False,
         prompt_override=prompt,
     )
     sku_result = await asyncio.to_thread(resolve_sku_for_listing, data)

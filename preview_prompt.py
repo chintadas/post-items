@@ -6,21 +6,7 @@ import sys
 import requests
 from dotenv import load_dotenv
 
-
-def build_body_html(product_data: dict, sku: str | None = None) -> str:
-    body_sections = [
-        f"<div>{product_data.get('description', '')}</div>",
-        f"<div><strong>Size:</strong> {product_data.get('size', '')}</div>",
-        f"<div><strong>Approximate Measurements:</strong> {product_data.get('measurements', '')}</div>",
-        f"<div><strong>Material:</strong> {product_data.get('material', '')}</div>",
-        f"<div><strong>Fit & Features:</strong> {product_data.get('fit_and_features', '')}</div>",
-        f"<div><strong>Style Notes:</strong> {product_data.get('style_notes', '')}</div>",
-    ]
-    if product_data.get("retail"):
-        body_sections.append(f"<div><strong>Retails for:</strong> {product_data['retail']}</div>")
-    if sku:
-        body_sections.append(f"<div>SKU:{sku}</div>")
-    return "\n<div></div>\n".join(body_sections)
+from services.formatting import build_product_body_html as build_body_html
 
 
 def parse_args() -> argparse.Namespace:

@@ -610,6 +610,8 @@ def test_publish_product_to_all_channels_fetches_publications_by_default(mock_gq
 @patch("services.listing_service.get_shop_domain", return_value="test-store.myshopify.com")
 @patch("services.listing_service.move_folder_to_listed")
 @patch("services.listing_service.publish_product_to_all_channels", return_value=1)
+@patch("services.listing_service.generate_signed_url", return_value="https://signed.example.com/img1.jpg")
+@patch("services.listing_service.ensure_image_size_limit")
 @patch("services.listing_service.activate_shopify_session_with_fresh_token")
 @patch("services.listing_service.shopify.Image")
 @patch("services.listing_service.shopify.Variant")
@@ -619,7 +621,7 @@ def test_publish_product_to_all_channels_fetches_publications_by_default(mock_gq
 @patch("services.listing_service.get_image_paths_for_folder", return_value=["img1.jpg"])
 async def test_process_folder_listing_pushover_message(
     mock_images, mock_videos, mock_vlm, mock_product_cls, mock_variant_cls, mock_image_cls,
-    mock_shopify_session, mock_publish, mock_move, mock_shop_domain, mock_pushover
+    mock_shopify_session, mock_ensure_size, mock_signed_url, mock_publish, mock_move, mock_shop_domain, mock_pushover
 ):
     from services.listing_service import process_folder_listing
     mock_product = MagicMock()
@@ -699,6 +701,8 @@ def test_set_category_metafields_department_and_source():
 @patch("services.listing_service.get_shop_domain", return_value="test-store.myshopify.com")
 @patch("services.listing_service.move_folder_to_listed")
 @patch("services.listing_service.publish_product_to_all_channels", return_value=1)
+@patch("services.listing_service.generate_signed_url", return_value="https://signed.example.com/img1.jpg")
+@patch("services.listing_service.ensure_image_size_limit")
 @patch("services.listing_service.activate_shopify_session_with_fresh_token")
 @patch("services.listing_service.shopify.Image")
 @patch("services.listing_service.shopify.Variant")
@@ -713,7 +717,7 @@ def test_set_category_metafields_department_and_source():
 async def test_process_folder_listing_department_and_source_tags(
     mock_images, mock_videos, mock_vlm, mock_set_metafields, mock_update_category,
     mock_set_inventory, mock_customs, mock_product_cls, mock_variant_cls, mock_image_cls,
-    mock_shopify_session, mock_publish, mock_move, mock_shop_domain, mock_pushover
+    mock_shopify_session, mock_ensure_size, mock_signed_url, mock_publish, mock_move, mock_shop_domain, mock_pushover
 ):
     from services.listing_service import process_folder_listing
     mock_variant = MagicMock()
@@ -805,9 +809,9 @@ async def test_analyze_images_via_vlm_retries_invalid_json_and_succeeds():
     mock_blob = MagicMock()
     mock_blob.download_as_bytes.return_value = b"fake-jpeg-bytes"
 
-    with patch("services.gemini.bucket") as mock_bucket, \
+    with patch("services.gemini.get_bucket") as mock_get_bucket, \
          patch("services.gemini.client.models.generate_content") as mock_gen:
-        mock_bucket.blob.return_value = mock_blob
+        mock_get_bucket.return_value.blob.return_value = mock_blob
         mock_gen.side_effect = [
             MagicMock(text=bad_json),
             MagicMock(text=good_json),
@@ -833,9 +837,9 @@ async def test_analyze_images_via_vlm_raises_clear_error_after_two_retries():
     mock_blob = MagicMock()
     mock_blob.download_as_bytes.return_value = b"fake-jpeg-bytes"
 
-    with patch("services.gemini.bucket") as mock_bucket, \
+    with patch("services.gemini.get_bucket") as mock_get_bucket, \
          patch("services.gemini.client.models.generate_content") as mock_gen:
-        mock_bucket.blob.return_value = mock_blob
+        mock_get_bucket.return_value.blob.return_value = mock_blob
         mock_gen.side_effect = [
             MagicMock(text=bad_json_1),
             MagicMock(text=bad_json_2),
@@ -864,9 +868,9 @@ async def test_analyze_images_via_vlm_retries_non_object_json():
     mock_blob = MagicMock()
     mock_blob.download_as_bytes.return_value = b"fake-jpeg-bytes"
 
-    with patch("services.gemini.bucket") as mock_bucket, \
+    with patch("services.gemini.get_bucket") as mock_get_bucket, \
          patch("services.gemini.client.models.generate_content") as mock_gen:
-        mock_bucket.blob.return_value = mock_blob
+        mock_get_bucket.return_value.blob.return_value = mock_blob
         mock_gen.side_effect = [
             MagicMock(text="[1, 2, 3]"),
             MagicMock(text='{"title": "OK"}'),
@@ -897,9 +901,9 @@ async def test_analyze_images_via_vlm_does_not_retry_api_errors():
     mock_blob = MagicMock()
     mock_blob.download_as_bytes.return_value = b"fake-jpeg-bytes"
 
-    with patch("services.gemini.bucket") as mock_bucket, \
+    with patch("services.gemini.get_bucket") as mock_get_bucket, \
          patch("services.gemini.client.models.generate_content") as mock_gen:
-        mock_bucket.blob.return_value = mock_blob
+        mock_get_bucket.return_value.blob.return_value = mock_blob
         mock_gen.side_effect = RuntimeError("429 RESOURCE_EXHAUSTED")
 
         with pytest.raises(RuntimeError, match="429 RESOURCE_EXHAUSTED"):
@@ -1182,6 +1186,8 @@ def _sample_vlm_data():
 @patch("services.listing_service.get_shop_domain", return_value="test-store.myshopify.com")
 @patch("services.listing_service.move_folder_to_listed")
 @patch("services.listing_service.publish_product_to_all_channels", return_value=1)
+@patch("services.listing_service.generate_signed_url", return_value="https://signed.example.com/img1.jpg")
+@patch("services.listing_service.ensure_image_size_limit")
 @patch("services.listing_service.activate_shopify_session_with_fresh_token")
 @patch("services.listing_service.shopify.Image")
 @patch("services.listing_service.shopify.Variant")
@@ -1194,8 +1200,8 @@ def _sample_vlm_data():
 @patch("services.listing_service.get_image_paths_for_folder", return_value=["img1.jpg"])
 async def test_process_folder_listing_sets_variant_sku_description_and_pushover(
     mock_images, mock_videos, mock_vlm, mock_resolve_sku, mock_metafields, mock_cat,
-    mock_product_cls, mock_variant_cls, mock_image_cls, mock_session, mock_publish,
-    mock_move, mock_domain, mock_pushover
+    mock_product_cls, mock_variant_cls, mock_image_cls, mock_session, mock_ensure_size,
+    mock_signed_url, mock_publish, mock_move, mock_domain, mock_pushover
 ):
     from services.listing_service import process_folder_listing
     from services.sku import SkuResolution
@@ -1227,6 +1233,8 @@ async def test_process_folder_listing_sets_variant_sku_description_and_pushover(
 @patch("services.listing_service.get_shop_domain", return_value="test-store.myshopify.com")
 @patch("services.listing_service.move_folder_to_listed")
 @patch("services.listing_service.publish_product_to_all_channels", return_value=1)
+@patch("services.listing_service.generate_signed_url", return_value="https://signed.example.com/img1.jpg")
+@patch("services.listing_service.ensure_image_size_limit")
 @patch("services.listing_service.activate_shopify_session_with_fresh_token")
 @patch("services.listing_service.shopify.Image")
 @patch("services.listing_service.shopify.Variant")
@@ -1239,8 +1247,8 @@ async def test_process_folder_listing_sets_variant_sku_description_and_pushover(
 @patch("services.listing_service.get_image_paths_for_folder", return_value=["img1.jpg"])
 async def test_process_folder_listing_unmatched_and_error_non_fatal(
     mock_images, mock_videos, mock_vlm, mock_resolve_sku, mock_metafields, mock_cat,
-    mock_product_cls, mock_variant_cls, mock_image_cls, mock_session, mock_publish,
-    mock_move, mock_domain, mock_pushover
+    mock_product_cls, mock_variant_cls, mock_image_cls, mock_session, mock_ensure_size,
+    mock_signed_url, mock_publish, mock_move, mock_domain, mock_pushover
 ):
     from services.listing_service import process_folder_listing
     from services.sku import SkuResolution
@@ -1302,6 +1310,96 @@ async def test_preview_folder_listing_data_and_body_html_include_sku(
 
     html_without_sku = build_body_html(vlm_data, sku=None)
     assert "SKU:" not in html_without_sku
+
+
+# --- Phase 1 Cleanup Tests ---
+
+def test_missing_api_key_header_returns_403():
+    response = client.post("/list-item/folder-abc")
+    assert response.status_code == 403
+    assert response.json() == {"detail": "Unauthorized"}
+
+
+def test_send_pushover_skips_when_unconfigured(monkeypatch):
+    import config
+    from services.notifications import send_pushover
+
+    monkeypatch.setattr(config, "PUSHOVER_API_TOKEN", None)
+    monkeypatch.setattr(config, "PUSHOVER_USER_KEY", None)
+
+    with patch("services.notifications.requests.post") as mock_post:
+        send_pushover("hello")
+
+    mock_post.assert_not_called()
+
+
+def test_preview_build_body_html_matches_shared_formatter():
+    from preview_prompt import build_body_html
+    from services.formatting import build_product_body_html
+
+    assert build_body_html is build_product_body_html
+    data = _sample_vlm_data()
+    html_with_sku = build_body_html(data, sku="DRS-L-XL-2")
+    assert "<div><strong>Approximate Measurements:</strong></div><div>Length: 52 in</div>" in html_with_sku
+    assert "<div class='usually-ships'>Usually ships within 24 hours.</div>" in html_with_sku
+    assert "<div>SKU:DRS-L-XL-2</div>" in html_with_sku
+
+    html_no_sku = build_body_html(data, sku=None)
+    assert "SKU:" not in html_no_sku
+
+
+def test_update_product_category_skips_title_query_when_provided():
+    from services.shopify import update_product_category
+
+    with patch("services.shopify.run_graphql_query") as mock_gql:
+        mock_gql.side_effect = [
+            {"data": {"taxonomy": {"categories": {"nodes": [{"id": "gid://shopify/TaxonomyCategory/1", "fullName": "Apparel > Dresses"}]}}}},
+            {"data": {"productUpdate": {"product": {"id": "gid://shopify/Product/10"}, "userErrors": []}}},
+        ]
+        update_product_category(10, "Apparel > Dresses", title="Floral Dress")
+
+    assert mock_gql.call_count == 2
+    assert "GetProductDetails" not in mock_gql.call_args_list[0].args[0]
+
+
+def test_update_product_category_queries_title_lazily_when_fallbacks_needed():
+    from services.shopify import update_product_category
+
+    with patch("services.shopify.run_graphql_query") as mock_gql:
+        mock_gql.side_effect = [
+            {"data": {"taxonomy": {"categories": {"nodes": []}}}},  # breadcrumb miss
+            {"data": {"taxonomy": {"categories": {"nodes": []}}}},  # leaf miss
+            {"data": {"product": {"title": "Floral Dress"}}},       # lazy GetProductDetails
+            {"data": {"taxonomy": {"categories": {"nodes": [{"id": "gid://shopify/TaxonomyCategory/1", "fullName": "Apparel > Dresses"}]}}}},
+            {"data": {"productUpdate": {"product": {"id": "gid://shopify/Product/10"}, "userErrors": []}}},
+        ]
+        update_product_category(10, "Apparel > Dresses")
+
+    assert mock_gql.call_count == 5
+    assert "GetProductDetails" in mock_gql.call_args_list[2].args[0]
+
+
+def test_classify_images_uses_json_mime_type_explicit_bucket_and_handles_none_text():
+    from services.gemini import classify_images
+
+    mock_blob = MagicMock()
+    mock_blob.download_as_bytes.return_value = b"fake-bytes"
+    mock_bucket = MagicMock()
+    mock_bucket.blob.return_value = mock_blob
+
+    with patch("services.gemini.client.models.generate_content") as mock_gen:
+        mock_gen.return_value = MagicMock(text='[{"index": 0, "category": "model", "view": "front"}]')
+        res = classify_images(["folder/img1.jpg"], bucket=mock_bucket)
+
+    assert res == [{"index": 0, "category": "model", "view": "front"}]
+    mock_bucket.blob.assert_called_once_with("folder/img1.jpg")
+    gen_config = mock_gen.call_args.kwargs["config"]
+    assert gen_config.response_mime_type == "application/json"
+
+    with patch("services.gemini.client.models.generate_content") as mock_gen:
+        mock_gen.return_value = MagicMock(text=None)
+        with pytest.raises(ValueError):
+            classify_images(["folder/img1.jpg"], bucket=mock_bucket)
 
 
 

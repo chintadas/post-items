@@ -80,11 +80,11 @@ def match_bag_via_gemini(item_data: dict, available_bags: list[str]) -> str | No
         temperature=0,
     )
     response = gemini_service.client.models.generate_content(
-        model="gemini-flash-latest",
+        model=config.GEMINI_MODEL,
         contents=[prompt],
         config=config_obj,
     )
-    raw_text = (response.text or "").replace("```json", "").replace("```", "").strip()
+    raw_text = gemini_service.strip_json_fences(response.text)
     parsed = json.loads(raw_text)
     if not isinstance(parsed, dict):
         raise ValueError(f"Expected JSON object from SKU matcher, got {type(parsed).__name__}")

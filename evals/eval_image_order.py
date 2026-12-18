@@ -46,9 +46,10 @@ def list_images(folder: str) -> Tuple[object, List[str]]:
     from services import gcs
 
     bucket_name, prefix = split_gcs_link(folder, gcs.GCS_BUCKET_NAME)
-    bucket = gcs.storage_client.bucket(bucket_name)
+    storage_client = gcs.get_storage_client()
+    bucket = gcs.get_bucket(bucket_name)
     names = [
-        b.name for b in gcs.storage_client.list_blobs(bucket_name, prefix=prefix)
+        b.name for b in storage_client.list_blobs(bucket_name, prefix=prefix)
         if b.name.lower().endswith((".jpg", ".jpeg", ".png"))
     ]
     return bucket, sorted(names)
@@ -70,9 +71,7 @@ def run_folder(folder: str, prompt_override: str | None) -> dict:
             raise ValueError("No images found in folder.")
         result["input_order"] = [os.path.basename(p) for p in paths]
 
-        # classify_images downloads via gemini.bucket; point it at this folder's bucket.
-        gemini.bucket = bucket
-        classifications = gemini.classify_images(paths, prompt_override)
+        classifications = gemini.classify_images(paths, prompt_override, bucket=bucket)
         result["classifications"] = classifications
         ordered = gemini.order_image_paths(paths, classifications)
         result["sorted"] = [os.path.basename(p) for p in ordered]

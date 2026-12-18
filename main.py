@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import secrets
 import threading
 
 logging.basicConfig(
@@ -9,7 +10,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-from fastapi import FastAPI, HTTPException, Header
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Header
 from pydantic import BaseModel
 
 from config import API_AUTH_KEY
@@ -59,11 +60,17 @@ async def process_folders_in_background(folders: list[str]):
 
 # --- API Endpoints ---
 
-@app.post("/list-item/{folder_name}")
-async def list_item(folder_name: str, x_api_key: str = Header(None)):
-    # 1. Simple Auth Check
-    if x_api_key != API_AUTH_KEY:
+def verify_api_key(x_api_key: str | None = Header(default=None)) -> None:
+    """Validates the shared x-api-key header against configured API_AUTH_KEY."""
+    if x_api_key is None or not API_AUTH_KEY or not secrets.compare_digest(x_api_key, API_AUTH_KEY):
         raise HTTPException(status_code=403, detail="Unauthorized")
+
+
+api_router = APIRouter(dependencies=[Depends(verify_api_key)])
+
+
+@api_router.post("/list-item/{folder_name}")
+async def list_item(folder_name: str):
     try:
         result = await process_folder_listing(folder_name)
         return result
@@ -74,12 +81,8 @@ async def list_item(folder_name: str, x_api_key: str = Header(None)):
         send_pushover(f"❌ Error listing {folder_name}: {error_msg}")
         return {"status": "error", "error_msg": error_msg}
 
-@app.post("/list-all-items")
-async def list_all_items(x_api_key: str = Header(None)):
-    # 1. Simple Auth Check
-    if x_api_key != API_AUTH_KEY:
-        raise HTTPException(status_code=403, detail="Unauthorized")
-
+@api_router.post("/list-all-items")
+async def list_all_items():
     global is_processing
     if is_processing:
         return {
@@ -106,12 +109,8 @@ async def list_all_items(x_api_key: str = Header(None)):
         "processed": len(folders),
     }
 
-@app.post("/preview-listing")
-async def preview_listing(payload: PromptExperimentRequest, x_api_key: str = Header(None)):
-    # 1. Simple Auth Check
-    if x_api_key != API_AUTH_KEY:
-        raise HTTPException(status_code=403, detail="Unauthorized")
-
+@api_router.post("/preview-listing")
+async def preview_listing(payload: PromptExperimentRequest):
     try:
         return await preview_folder_listing_data(
             folder_name=payload.folder_name,
@@ -123,12 +122,8 @@ async def preview_listing(payload: PromptExperimentRequest, x_api_key: str = Hea
             return {"status": "error", "error_msg": str(e), "raw_response": e.raw_response}
         return {"status": "error", "error_msg": str(e)}
 
-@app.delete("/archived-items")
-async def delete_archived_items(dry_run: bool = True, x_api_key: str = Header(None)):
-    # 1. Simple Auth Check
-    if x_api_key != API_AUTH_KEY:
-        raise HTTPException(status_code=403, detail="Unauthorized")
-
+@api_router.delete("/archived-items")
+async def delete_archived_items(dry_run: bool = True):
     try:
         result = await asyncio.to_thread(delete_archived_products, dry_run)
         return {"status": "success", "dry_run": dry_run, **result}
@@ -136,12 +131,8 @@ async def delete_archived_items(dry_run: bool = True, x_api_key: str = Header(No
         logger.error(f"Error deleting archived items: {e}", exc_info=True)
         return {"status": "error", "error_msg": str(e)}
 
-@app.post("/publish-unpublished-items")
-async def publish_unpublished_items(dry_run: bool = True, x_api_key: str = Header(None)):
-    # 1. Simple Auth Check
-    if x_api_key != API_AUTH_KEY:
-        raise HTTPException(status_code=403, detail="Unauthorized")
-
+@api_router.post("/publish-unpublished-items")
+async def publish_unpublished_items(dry_run: bool = True):
     try:
         result = await asyncio.to_thread(publish_unpublished_active_products, dry_run)
         return {"status": "success", "dry_run": dry_run, **result}
@@ -173,12 +164,8 @@ def _format_action_outcome(
 
     return {"status": action_status, **result}, summary
 
-@app.post("/publish-cleanup")
-async def publish_cleanup(dry_run: bool = True, x_api_key: str = Header(None)):
-    # 1. Simple Auth Check
-    if x_api_key != API_AUTH_KEY:
-        raise HTTPException(status_code=403, detail="Unauthorized")
-
+@api_router.post("/publish-cleanup")
+async def publish_cleanup(dry_run: bool = True):
     publish_res, delete_res = await asyncio.gather(
         asyncio.to_thread(publish_unpublished_active_products, dry_run),
         asyncio.to_thread(delete_archived_products, dry_run),
@@ -207,6 +194,9 @@ async def publish_cleanup(dry_run: bool = True, x_api_key: str = Header(None)):
         "publish": publish_payload,
         "delete": delete_payload,
     }
+
+
+app.include_router(api_router)
 
 
 if __name__ == "__main__":
