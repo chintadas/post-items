@@ -1057,10 +1057,36 @@ def test_build_sku_match_prompt_includes_lou_rules():
         "- LOU: Lounge pants, pajamas, sleepwear "
         "(including pajama pants, pajama tops, pajama shorts, and pajama sets)"
     ) in prompt
-    assert "- PNT: Pants, trousers, leggings (excluding jeans, lounge pants, and pajama pants)" in prompt
-    assert "(such as JNS, LOU, TSRT, TNK, etc.)" in prompt
+    assert (
+        "- PNT: Pants, trousers, leggings "
+        "(excluding jeans, cargo pants, lounge pants, and pajama pants)"
+    ) in prompt
+    assert "(such as CGO, JNS, LOU, TSRT, TNK, etc.)" in prompt
     assert '"LOU-S-M"' in prompt
     assert '"LOU-L-XL"' in prompt
+
+
+def test_build_sku_match_prompt_includes_cgo_rules():
+    from services.sku import build_sku_match_prompt
+
+    prompt = build_sku_match_prompt(
+        {
+            "title": "Olive Utility Cargo Pants Size M",
+            "product_category": "Apparel & Accessories > Clothing > Pants",
+            "size": "M",
+            "description": "High-rise relaxed utility cargo pants with side flap pockets",
+        },
+        ["CGO-S-M", "CGO-L-XL", "PNT-S-M"],
+    )
+
+    assert "- CGO: Cargo pants" in prompt
+    assert (
+        "- PNT: Pants, trousers, leggings "
+        "(excluding jeans, cargo pants, lounge pants, and pajama pants)"
+    ) in prompt
+    assert "(such as CGO, JNS, LOU, TSRT, TNK, etc.)" in prompt
+    assert '"CGO-S-M"' in prompt
+    assert '"CGO-L-XL"' in prompt
 
 
 def test_resolve_sku_for_listing_skipped_when_unconfigured(monkeypatch):
