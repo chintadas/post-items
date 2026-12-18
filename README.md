@@ -77,7 +77,7 @@ When `POST /list-item/{folder_name}` or `POST /list-all-items` processes a folde
 ├── requirements.txt           # Python dependencies
 ├── startup.txt                # Quick-start operational notes
 ├── preview_prompt.py          # CLI to test prompts against /preview-listing & write description_preview.md
-├── test_main.py               # Pytest unit & endpoint test suite
+├── tests/                     # Pytest unit & endpoint test suite (conftest.py + per-module tests)
 ├── evals/
 │   ├── eval_image_order.py    # Read-only CLI to evaluate Gemini image ordering against GCS folders
 │   ├── expected.json          # Expected ordered filenames for image-ordering evals
@@ -290,4 +290,4 @@ Run the test suite with `pytest`:
 pytest -v
 ```
 
-> **Note:** `services/gcs.py` initializes `google.cloud.storage.Client()` at import time. Ensure valid Google Application Default Credentials (`GOOGLE_APPLICATION_CREDENTIALS`) exist when running `pytest` (all other required environment variables are mocked at the top of `test_main.py`).
+> **Note:** GCS initialization is lazy, so `pytest` runs without requiring external GCP service account credentials (required environment variables are mocked in `tests/conftest.py`).

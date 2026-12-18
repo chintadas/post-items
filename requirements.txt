@@ -1,5 +1,6 @@
 fastapi
 uvicorn
+google-auth
 google-cloud-storage
 google-genai
 shopifyapi
@@ -7,4 +8,5 @@ python-dotenv
 requests
 Pillow
 pytest
+anyio
 httpx
