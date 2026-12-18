@@ -32,10 +32,7 @@ async def test_process_folder_listing_pushover_message(listing_mocks):
 async def test_process_folder_listing_department_and_source_tags(listing_mocks):
     from services.listing_service import process_folder_listing
 
-    mock_variant = MagicMock()
-    mock_variant.inventory_item_id = 456
-    listing_mocks.variant_cls.return_value = mock_variant
-    listing_mocks.product.id = 1001
+    listing_mocks.create_draft_product.return_value = (1001, 456)
 
     listing_mocks.analyze_images.return_value = {
         "title": "Chic Top",
@@ -55,10 +52,11 @@ async def test_process_folder_listing_department_and_source_tags(listing_mocks):
     await process_folder_listing("test_folder")
 
     # Check tags contain Preloved and Department
-    assert "Preloved" in listing_mocks.product.tags
-    assert "Source: Preloved" in listing_mocks.product.tags
-    assert "Women" in listing_mocks.product.tags
-    assert "Department: Women" in listing_mocks.product.tags
+    tags = listing_mocks.create_draft_product.call_args.kwargs["tags"]
+    assert "Preloved" in tags
+    assert "Source: Preloved" in tags
+    assert "Women" in tags
+    assert "Department: Women" in tags
 
     # Check update_inventory_item_customs was called with "US"
     listing_mocks.update_customs.assert_called_once_with(456, "US")
@@ -75,14 +73,14 @@ async def test_process_folder_listing_sets_variant_sku_description_and_pushover(
     from services.listing_service import process_folder_listing
     from services.sku import SkuResolution
 
-    listing_mocks.product.id = 777
+    listing_mocks.create_draft_product.return_value = (777, None)
     listing_mocks.resolve_sku.return_value = SkuResolution(sku="DRS-L-XL-2", bag="DRS-L-XL", status="matched")
 
     res = await process_folder_listing("folder-dress")
 
-    variant_kwargs = listing_mocks.variant_cls.call_args[0][0]
-    assert variant_kwargs["sku"] == "DRS-L-XL-2"
-    assert listing_mocks.product.body_html.endswith(
+    create_kwargs = listing_mocks.create_draft_product.call_args.kwargs
+    assert create_kwargs["sku"] == "DRS-L-XL-2"
+    assert create_kwargs["body_html"].endswith(
         "<div><strong>Retails for:</strong> $248</div>\n<div></div>\n<div>SKU:DRS-L-XL-2</div>"
     )
     push_msg = listing_mocks.pushover.call_args[0][0]
@@ -96,15 +94,15 @@ async def test_process_folder_listing_unmatched_and_error_non_fatal(listing_mock
     from services.listing_service import process_folder_listing
     from services.sku import SkuResolution
 
-    listing_mocks.product.id = 888
+    listing_mocks.create_draft_product.return_value = (888, None)
 
     # Case 1: Unmatched
     listing_mocks.resolve_sku.return_value = SkuResolution(
         sku=None, bag=None, status="unmatched", reason="No matching bag in spreadsheet"
     )
     unmatched_res = await process_folder_listing("folder-unmatched")
-    assert "sku" not in listing_mocks.variant_cls.call_args[0][0]
-    assert "SKU:" not in listing_mocks.product.body_html
+    assert listing_mocks.create_draft_product.call_args.kwargs["sku"] is None
+    assert "SKU:" not in listing_mocks.create_draft_product.call_args.kwargs["body_html"]
     assert "⚠️ SKU: None (unmatched)" in listing_mocks.pushover.call_args[0][0]
     assert unmatched_res["sku"] is None
     assert unmatched_res["sku_status"] == "unmatched"
@@ -114,8 +112,8 @@ async def test_process_folder_listing_unmatched_and_error_non_fatal(listing_mock
         sku=None, bag=None, status="error", reason="Sheets API down"
     )
     err_res = await process_folder_listing("folder-error")
-    assert "sku" not in listing_mocks.variant_cls.call_args[0][0]
-    assert "SKU:" not in listing_mocks.product.body_html
+    assert listing_mocks.create_draft_product.call_args.kwargs["sku"] is None
+    assert "SKU:" not in listing_mocks.create_draft_product.call_args.kwargs["body_html"]
     assert "⚠️ SKU: lookup failed (Sheets API down)" in listing_mocks.pushover.call_args[0][0]
     assert err_res["sku"] is None
     assert err_res["sku_status"] == "error"
@@ -219,19 +217,17 @@ def test_ensure_image_size_limit_uses_provided_bytes_without_downloading(make_im
 
 @pytest.mark.anyio
 @patch("services.listing_service.send_pushover")
-@patch("services.listing_service.get_shop_domain", return_value="test-store.myshopify.com")
+@patch("services.listing_service.build_admin_product_url", return_value="https://admin.shopify.com/store/test-store/products/555")
 @patch("services.listing_service.move_folder_to_listed")
 @patch("services.listing_service.publish_product_to_all_channels", return_value=1)
 @patch("services.listing_service.update_product_category")
 @patch("services.listing_service.set_category_metafields")
-@patch("services.listing_service.activate_shopify_session_with_fresh_token")
-@patch("services.listing_service.shopify.Image")
-@patch("services.listing_service.shopify.Variant")
-@patch("services.listing_service.shopify.Product")
+@patch("services.listing_service.attach_product_image", return_value=True)
+@patch("services.listing_service.create_draft_product", return_value=(555, None))
 @patch("services.listing_service.resolve_sku_for_listing")
 async def test_process_folder_listing_downloads_each_image_once(
-    mock_resolve_sku, mock_product_cls, mock_variant_cls, mock_image_cls,
-    mock_session, mock_metafields, mock_cat, mock_publish, mock_move, mock_domain, mock_pushover,
+    mock_resolve_sku, mock_create_draft, mock_attach_image, mock_metafields, mock_cat,
+    mock_publish, mock_move, mock_admin_url, mock_pushover,
     sample_vlm_data, make_image_bytes,
 ):
     from services.listing_service import process_folder_listing
@@ -255,11 +251,6 @@ async def test_process_folder_listing_downloads_each_image_once(
     mock_bucket.list_blobs.return_value = [blobs_by_path[p] for p in paths]
     mock_bucket.blob.side_effect = lambda p: blobs_by_path[p]
 
-    mock_product = MagicMock()
-    mock_product.id = 555
-    mock_product.save.return_value = True
-    mock_product.variants = []
-    mock_product_cls.return_value = mock_product
     mock_resolve_sku.return_value = SkuResolution(sku=None, bag=None, status="skipped")
 
     with patch("services.gcs.get_bucket", return_value=mock_bucket), \

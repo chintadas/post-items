@@ -1,6 +1,5 @@
 import asyncio
 import logging
-import shopify
 
 from config import SHOPIFY_SHOP_URL
 from services.gcs import (
@@ -13,20 +12,38 @@ from services.gcs import (
 )
 from services.gemini import analyze_images_via_vlm, sort_images_for_posting
 from services.shopify import (
-    activate_shopify_session_with_fresh_token,
+    attach_product_image,
+    build_admin_product_url,
+    create_draft_product,
+    publish_product_to_all_channels,
+    set_category_metafields,
     set_inventory_quantity,
     update_inventory_item_customs,
-    upload_videos_to_shopify,
-    publish_product_to_all_channels,
-    get_shop_domain,
     update_product_category,
-    set_category_metafields,
+    upload_videos_to_shopify,
 )
 from services.formatting import build_product_body_html
 from services.notifications import send_pushover
 from services.sku import resolve_sku_for_listing, format_sku_pushover_line
 
 logger = logging.getLogger(__name__)
+
+
+def build_product_tags(data: dict) -> list[str]:
+    """Combines AI styling tags with standard Preloved and department tags."""
+    product_tags = list(data.get("tags", []))
+    product_tags.extend(["Preloved", "Source: Preloved"])
+    department = data.get("department")
+    if department:
+        product_tags.extend([department, f"Department: {department}"])
+    return product_tags
+
+
+def format_listing_price(raw_price: object) -> str:
+    """Formats raw extracted price into a .99-style listing price string."""
+    suggested_price = round(float(str(raw_price).strip().lstrip("$£€¥")) - 0.01, 2)
+    return f"{suggested_price:.2f}"
+
 
 async def process_folder_listing(folder_name: str, item_index: int = 1, total_items: int = 1) -> dict:
     """Lists one folder to Shopify and returns operation metadata."""
@@ -40,38 +57,19 @@ async def process_folder_listing(folder_name: str, item_index: int = 1, total_it
     sku_result = await asyncio.to_thread(resolve_sku_for_listing, data)
     resolved_sku = sku_result.sku
 
-    activate_shopify_session_with_fresh_token()
-    new_product = shopify.Product()
-    new_product.title = data["title"]
-    new_product.body_html = build_product_body_html(data, sku=resolved_sku)
-    new_product.vendor = data["brand"]
-    product_tags = list(data.get("tags", []))
-    product_tags.extend(["Preloved", "Source: Preloved"])
-    department = data.get("department")
-    if department:
-        product_tags.extend([department, f"Department: {department}"])
-    new_product.tags = ",".join(product_tags)
-    new_product.status = "draft"
-    new_product.options = [{"name": "Size"}]
-
-    suggested_price = round(float(str(data["price"]).strip().lstrip("$£€¥")) - 0.01, 2)
-    variant_payload = {
-        "price": f"{suggested_price:.2f}",
-        "option1": data["size"],
-        "inventory_management": "shopify",
-    }
-    if resolved_sku:
-        variant_payload["sku"] = resolved_sku
-    variant = shopify.Variant(variant_payload)
-    new_product.variants = [variant]
-
-    if not new_product.save():
-        raise Exception("Failed to save to Shopify")
+    product_id, inv_item_id = create_draft_product(
+        title=data["title"],
+        body_html=build_product_body_html(data, sku=resolved_sku),
+        vendor=data["brand"],
+        tags=build_product_tags(data),
+        size=data["size"],
+        price=format_listing_price(data["price"]),
+        sku=resolved_sku,
+    )
 
     # Setting inventory_quantity directly on the variant is deprecated in newer APIs,
     # so we explicitly set it using the GraphQL mutation.
-    if new_product.variants and getattr(new_product.variants[0], "inventory_item_id", None):
-        inv_item_id = new_product.variants[0].inventory_item_id
+    if inv_item_id:
         try:
             set_inventory_quantity(inv_item_id, 1)
             logger.info("Set inventory quantity to 1 for variant.")
@@ -87,13 +85,13 @@ async def process_folder_listing(folder_name: str, item_index: int = 1, total_it
     # Set the Shopify product category (standardized taxonomy)
     try:
         update_product_category(
-            new_product.id,
+            product_id,
             data["product_category"],
             title=data.get("title"),
         )
         # After category is set, we can set the specific category metafields
         set_category_metafields(
-            product_id=new_product.id,
+            product_id=product_id,
             gender=data.get("target_gender"),
             size=data.get("size"),
             category_string=data["product_category"],
@@ -105,7 +103,7 @@ async def process_folder_listing(folder_name: str, item_index: int = 1, total_it
         logger.warning(f"Failed to set Shopify product category or metafields: {e}")
 
     # Add images sequentially after product creation
-    # Attempting to add many images in the initial product.save() 
+    # Attempting to add many images in the initial product.save()
     # can cause silent failures or dropped images.
     # Order: mannequin front/side/back (or flat front/back), then tags, then the rest.
     ordered_image_paths = await sort_images_for_posting(
@@ -118,36 +116,26 @@ async def process_folder_listing(folder_name: str, item_index: int = 1, total_it
         except Exception as e:
             logger.warning(f"Error checking/resizing image {path}: {e}")
 
-        img = shopify.Image()
-        img.product_id = new_product.id
-        
         # Pass bust_cache=True so the cache-busting timestamp is properly signed by GCS
-        img.src = generate_signed_url(path, bust_cache=True)
-        if not img.save():
-            errors = img.errors.full_messages() if hasattr(img, "errors") else "Unknown error"
-            logger.warning(f"Failed to attach image {path} to product {new_product.id}. Errors: {errors}")
-        else:
-            logger.info(f"Attached image {path} to product {new_product.id}")
+        attach_product_image(product_id, generate_signed_url(path, bust_cache=True), path)
 
     logger.info(f"Shopify save successful for folder '{folder_name}'.")
-    logger.info(f"Shopify product id: {new_product.id}")
+    logger.info(f"Shopify product id: {product_id}")
 
-    published_count = publish_product_to_all_channels(new_product.id)
+    published_count = publish_product_to_all_channels(product_id)
     if published_count:
-        logger.info(f"Published product {new_product.id} to {published_count} Shopify channel(s).")
+        logger.info(f"Published product {product_id} to {published_count} Shopify channel(s).")
 
     if video_paths:
         try:
             logger.info(f"Attempting to upload {len(video_paths)} video(s) to Shopify...")
-            upload_videos_to_shopify(new_product.id, video_paths)
+            upload_videos_to_shopify(product_id, video_paths)
             logger.info(f"Successfully uploaded {len(video_paths)} video(s) to Shopify product media.")
         except Exception as e:
             logger.error(f"Failed to upload videos to Shopify: {e}", exc_info=True)
 
     move_folder_to_listed(folder_name)
-    shop_domain = get_shop_domain(SHOPIFY_SHOP_URL)
-    store_name = shop_domain.split(".")[0]
-    admin_url = f"https://admin.shopify.com/store/{store_name}/products/{new_product.id}"
+    admin_url = build_admin_product_url(SHOPIFY_SHOP_URL, product_id)
     sku_line = format_sku_pushover_line(sku_result)
     msg_lines = [f"✅ {item_index}/{total_items} Published: {data['title']} as a draft."]
     if sku_line:
@@ -157,7 +145,7 @@ async def process_folder_listing(folder_name: str, item_index: int = 1, total_it
     send_pushover(msg)
     result = {
         "status": "success",
-        "product_id": new_product.id,
+        "product_id": product_id,
         "title": data["title"],
         "sku": resolved_sku,
         "sku_status": sku_result.status,

@@ -85,9 +85,15 @@ When `POST /list-item/{folder_name}` or `POST /list-all-items` processes a folde
 └── services/
     ├── __init__.py
     ├── listing_service.py     # Single-folder listing and preview orchestration
+    ├── formatting.py          # Shared HTML product description formatter
     ├── gcs.py                 # GCS folder listing, Pillow EXIF/MPO cleaning & resizing, signed URLs, archiving
     ├── gemini.py              # Gemini JSON extraction (with retry) & image classification/ordering
-    ├── shopify.py             # Shopify OAuth token cache, GraphQL client, taxonomy, metafields, media, cleanup
+    ├── shopify/               # Shopify Admin REST & GraphQL package
+    │   ├── __init__.py        # Public re-exports
+    │   ├── client.py          # OAuth token cache, REST session, GraphQL client & pagination
+    │   ├── products.py        # Product/media creation, inventory, customs, channel publishing
+    │   ├── taxonomy.py        # Standardized product category & metaobject/metafield resolution
+    │   └── maintenance.py     # Catalog cleanup (archived deletion, unpublished publishing)
     ├── sheets.py              # Google Sheets API v4 readonly client for SKU bag mappings
     ├── sku.py                 # Gemini bag-to-SKU matching & Pushover SKU formatting
     └── notifications.py       # Pushover notification sender

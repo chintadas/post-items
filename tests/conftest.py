@@ -74,11 +74,6 @@ def make_image_bytes():
 @pytest.fixture
 def listing_mocks(sample_vlm_data):
     """Patches all external dependencies of services.listing_service.process_folder_listing."""
-    mock_product = MagicMock()
-    mock_product.id = 999
-    mock_product.save.return_value = True
-    mock_product.variants = []
-
     with ExitStack() as stack:
         mocks = SimpleNamespace(
             get_media_paths=stack.enter_context(
@@ -100,6 +95,12 @@ def listing_mocks(sample_vlm_data):
                     return_value=SkuResolution(sku=None, bag=None, status="skipped"),
                 )
             ),
+            create_draft_product=stack.enter_context(
+                patch("services.listing_service.create_draft_product", return_value=(999, None))
+            ),
+            attach_product_image=stack.enter_context(
+                patch("services.listing_service.attach_product_image", return_value=True)
+            ),
             update_category=stack.enter_context(
                 patch("services.listing_service.update_product_category")
             ),
@@ -111,19 +112,6 @@ def listing_mocks(sample_vlm_data):
             ),
             update_customs=stack.enter_context(
                 patch("services.listing_service.update_inventory_item_customs")
-            ),
-            product_cls=stack.enter_context(
-                patch("services.listing_service.shopify.Product", return_value=mock_product)
-            ),
-            product=mock_product,
-            variant_cls=stack.enter_context(
-                patch("services.listing_service.shopify.Variant")
-            ),
-            image_cls=stack.enter_context(
-                patch("services.listing_service.shopify.Image")
-            ),
-            shopify_session=stack.enter_context(
-                patch("services.listing_service.activate_shopify_session_with_fresh_token")
             ),
             ensure_size=stack.enter_context(
                 patch("services.listing_service.ensure_image_size_limit")
@@ -137,8 +125,11 @@ def listing_mocks(sample_vlm_data):
             move_folder=stack.enter_context(
                 patch("services.listing_service.move_folder_to_listed")
             ),
-            shop_domain=stack.enter_context(
-                patch("services.listing_service.get_shop_domain", return_value="test-store.myshopify.com")
+            admin_url=stack.enter_context(
+                patch(
+                    "services.listing_service.build_admin_product_url",
+                    return_value="https://admin.shopify.com/store/test-store/products/999",
+                )
             ),
             pushover=stack.enter_context(
                 patch("services.listing_service.send_pushover")

@@ -16,7 +16,7 @@ def _product(num, title="P", status="ACTIVE", pub0=False, pub1=False):
     return {"id": f"gid://shopify/Product/{num}", "title": title, "status": status, "pub0": pub0, "pub1": pub1}
 
 
-@patch("services.shopify.run_graphql_query")
+@patch("services.shopify.client.run_graphql_query")
 def test_delete_archived_products_dry_run_does_not_delete(mock_gql):
     from services.shopify import delete_archived_products
 
@@ -30,7 +30,7 @@ def test_delete_archived_products_dry_run_does_not_delete(mock_gql):
     assert mock_gql.call_count == 1  # only the list query, no delete mutation
 
 
-@patch("services.shopify.run_graphql_query")
+@patch("services.shopify.client.run_graphql_query")
 def test_delete_archived_products_paginates_and_deletes(mock_gql):
     from services.shopify import delete_archived_products
 
@@ -48,7 +48,7 @@ def test_delete_archived_products_paginates_and_deletes(mock_gql):
     assert mock_gql.call_args_list[2].args[1] == {"input": {"id": "gid://shopify/Product/1"}}
 
 
-@patch("services.shopify.run_graphql_query")
+@patch("services.shopify.client.run_graphql_query")
 def test_delete_archived_products_skips_non_archived_and_reports_failures(mock_gql):
     from services.shopify import delete_archived_products
 
@@ -71,20 +71,20 @@ def test_delete_archived_products_skips_non_archived_and_reports_failures(mock_g
 
 
 def test_get_shopify_access_token_is_thread_safe():
-    import services.shopify as shopify_svc
+    import services.shopify.client as shopify_client
 
-    shopify_svc._shopify_access_token = None
-    with patch("services.shopify.fetch_shopify_access_token", return_value="tok-123") as mock_fetch:
+    shopify_client._shopify_access_token = None
+    with patch("services.shopify.client.fetch_shopify_access_token", return_value="tok-123") as mock_fetch:
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-            tokens = list(pool.map(lambda _: shopify_svc.get_shopify_access_token(), range(4)))
+            tokens = list(pool.map(lambda _: shopify_client.get_shopify_access_token(), range(4)))
 
     assert tokens == ["tok-123"] * 4
     mock_fetch.assert_called_once()
 
 
-@patch("services.shopify.publish_product_to_all_channels")
-@patch("services.shopify.run_graphql_query")
-@patch("services.shopify.fetch_publications", return_value=PUBLICATIONS)
+@patch("services.shopify.maintenance.publish_product_to_all_channels")
+@patch("services.shopify.client.run_graphql_query")
+@patch("services.shopify.maintenance.fetch_publications", return_value=PUBLICATIONS)
 def test_publish_unpublished_active_products_dry_run(mock_pubs, mock_gql, mock_publish):
     from services.shopify import publish_unpublished_active_products
 
@@ -104,9 +104,9 @@ def test_publish_unpublished_active_products_dry_run(mock_pubs, mock_gql, mock_p
     assert 'publishedOnPublication(publicationId: "gid://shopify/Publication/20")' in query
 
 
-@patch("services.shopify.publish_product_to_all_channels")
-@patch("services.shopify.run_graphql_query")
-@patch("services.shopify.fetch_publications", return_value=PUBLICATIONS)
+@patch("services.shopify.maintenance.publish_product_to_all_channels")
+@patch("services.shopify.client.run_graphql_query")
+@patch("services.shopify.maintenance.fetch_publications", return_value=PUBLICATIONS)
 def test_publish_unpublished_active_products_skips_products_on_any_channel_or_not_active(mock_pubs, mock_gql, mock_publish):
     from services.shopify import publish_unpublished_active_products
 
@@ -123,9 +123,9 @@ def test_publish_unpublished_active_products_skips_products_on_any_channel_or_no
     assert result["would_publish"] == [{"id": "gid://shopify/Product/1", "title": "none"}]
 
 
-@patch("services.shopify.publish_product_to_all_channels")
-@patch("services.shopify.run_graphql_query")
-@patch("services.shopify.fetch_publications", return_value=PUBLICATIONS)
+@patch("services.shopify.maintenance.publish_product_to_all_channels")
+@patch("services.shopify.client.run_graphql_query")
+@patch("services.shopify.maintenance.fetch_publications", return_value=PUBLICATIONS)
 def test_publish_unpublished_active_products_paginates_and_publishes(mock_pubs, mock_gql, mock_publish):
     from services.shopify import publish_unpublished_active_products
 
@@ -143,9 +143,9 @@ def test_publish_unpublished_active_products_paginates_and_publishes(mock_pubs, 
     assert [c.args for c in mock_publish.call_args_list] == [(1, expected_ids), (2, expected_ids)]
 
 
-@patch("services.shopify.publish_product_to_all_channels")
-@patch("services.shopify.run_graphql_query")
-@patch("services.shopify.fetch_publications", return_value=PUBLICATIONS)
+@patch("services.shopify.maintenance.publish_product_to_all_channels")
+@patch("services.shopify.client.run_graphql_query")
+@patch("services.shopify.maintenance.fetch_publications", return_value=PUBLICATIONS)
 def test_publish_unpublished_active_products_reports_failures(mock_pubs, mock_gql, mock_publish):
     from services.shopify import publish_unpublished_active_products
 
@@ -161,8 +161,8 @@ def test_publish_unpublished_active_products_reports_failures(mock_pubs, mock_gq
     assert "boom" in result["failed"][0]["error"]
 
 
-@patch("services.shopify.run_graphql_query")
-@patch("services.shopify.fetch_publications", return_value=[])
+@patch("services.shopify.client.run_graphql_query")
+@patch("services.shopify.maintenance.fetch_publications", return_value=[])
 def test_publish_unpublished_active_products_no_publications(mock_pubs, mock_gql):
     from services.shopify import publish_unpublished_active_products
 
@@ -172,7 +172,7 @@ def test_publish_unpublished_active_products_no_publications(mock_pubs, mock_gql
     mock_gql.assert_not_called()
 
 
-@patch("services.shopify.run_graphql_query")
+@patch("services.shopify.client.run_graphql_query")
 def test_publish_product_to_all_channels_uses_provided_publication_ids(mock_gql):
     from services.shopify import publish_product_to_all_channels
 
@@ -188,7 +188,7 @@ def test_publish_product_to_all_channels_uses_provided_publication_ids(mock_gql)
     }
 
 
-@patch("services.shopify.run_graphql_query")
+@patch("services.shopify.client.run_graphql_query")
 def test_publish_product_to_all_channels_fetches_publications_by_default(mock_gql):
     from services.shopify import publish_product_to_all_channels
 
@@ -206,7 +206,7 @@ def test_publish_product_to_all_channels_fetches_publications_by_default(mock_gq
 def test_update_inventory_item_customs():
     from services.shopify import update_inventory_item_customs
 
-    with patch("services.shopify.run_graphql_query") as mock_graphql:
+    with patch("services.shopify.client.run_graphql_query") as mock_graphql:
         mock_graphql.return_value = {
             "data": {
                 "inventoryItemUpdate": {
@@ -225,8 +225,8 @@ def test_update_inventory_item_customs():
 def test_set_category_metafields_department_and_source():
     from services.shopify import set_category_metafields
 
-    with patch("services.shopify.run_graphql_query") as mock_graphql, \
-         patch("services.shopify.resolve_metaobject_gid", return_value=None):
+    with patch("services.shopify.client.run_graphql_query") as mock_graphql, \
+         patch("services.shopify.taxonomy.resolve_metaobject_gid", return_value=None):
         mock_graphql.return_value = {
             "data": {
                 "productUpdate": {
@@ -253,7 +253,7 @@ def test_set_category_metafields_department_and_source():
 def test_update_product_category_skips_title_query_when_provided():
     from services.shopify import update_product_category
 
-    with patch("services.shopify.run_graphql_query") as mock_gql:
+    with patch("services.shopify.client.run_graphql_query") as mock_gql:
         mock_gql.side_effect = [
             {"data": {"taxonomy": {"categories": {"nodes": [{"id": "gid://shopify/TaxonomyCategory/1", "fullName": "Apparel > Dresses"}]}}}},
             {"data": {"productUpdate": {"product": {"id": "gid://shopify/Product/10"}, "userErrors": []}}},
@@ -267,7 +267,7 @@ def test_update_product_category_skips_title_query_when_provided():
 def test_update_product_category_queries_title_lazily_when_fallbacks_needed():
     from services.shopify import update_product_category
 
-    with patch("services.shopify.run_graphql_query") as mock_gql:
+    with patch("services.shopify.client.run_graphql_query") as mock_gql:
         mock_gql.side_effect = [
             {"data": {"taxonomy": {"categories": {"nodes": []}}}},  # breadcrumb miss
             {"data": {"taxonomy": {"categories": {"nodes": []}}}},  # leaf miss
@@ -279,3 +279,105 @@ def test_update_product_category_queries_title_lazily_when_fallbacks_needed():
 
     assert mock_gql.call_count == 5
     assert "GetProductDetails" in mock_gql.call_args_list[2].args[0]
+
+
+def test_paginate_products_graphql_yields_pages_until_end():
+    from services.shopify.client import paginate_products_graphql
+
+    with patch("services.shopify.client.run_graphql_query") as mock_gql:
+        mock_gql.side_effect = [
+            {"data": {"products": {"nodes": [{"id": "p1"}], "pageInfo": {"hasNextPage": True, "endCursor": "c1"}}}},
+            {"data": {"products": {"nodes": [{"id": "p2"}], "pageInfo": {"hasNextPage": False, "endCursor": None}}}},
+        ]
+        pages = list(paginate_products_graphql("query Q", {"search": "status:active"}))
+
+    assert pages == [[{"id": "p1"}], [{"id": "p2"}]]
+    assert mock_gql.call_args_list[0].args[1] == {"search": "status:active", "cursor": None}
+    assert mock_gql.call_args_list[1].args[1] == {"search": "status:active", "cursor": "c1"}
+
+
+def test_create_draft_product_sets_fields_variant_and_returns_ids():
+    from unittest.mock import MagicMock
+    import pytest
+    from services.shopify import create_draft_product
+
+    mock_variant = MagicMock()
+    mock_variant.inventory_item_id = 456
+    mock_product = MagicMock()
+    mock_product.id = 123
+    mock_product.variants = [mock_variant]
+    mock_product.save.return_value = True
+
+    with patch("services.shopify.client.activate_shopify_session_with_fresh_token") as mock_session, \
+         patch("services.shopify.products.shopify.Product", return_value=mock_product), \
+         patch("services.shopify.products.shopify.Variant", return_value=mock_variant) as mock_variant_cls:
+        product_id, inv_id = create_draft_product(
+            title="Silk Top",
+            body_html="<div>desc</div>",
+            vendor="Zara",
+            tags=["chic", "Preloved"],
+            size="M",
+            price="29.99",
+            sku="TOP-S-M-1",
+        )
+
+    mock_session.assert_called_once()
+    assert product_id == 123
+    assert inv_id == 456
+    assert mock_product.title == "Silk Top"
+    assert mock_product.body_html == "<div>desc</div>"
+    assert mock_product.vendor == "Zara"
+    assert mock_product.tags == "chic,Preloved"
+    assert mock_product.status == "draft"
+    assert mock_product.options == [{"name": "Size"}]
+    assert mock_variant_cls.call_args.args[0] == {
+        "price": "29.99",
+        "option1": "M",
+        "inventory_management": "shopify",
+        "sku": "TOP-S-M-1",
+    }
+
+    mock_product.save.return_value = False
+    with patch("services.shopify.client.activate_shopify_session_with_fresh_token"), \
+         patch("services.shopify.products.shopify.Product", return_value=mock_product), \
+         patch("services.shopify.products.shopify.Variant", return_value=mock_variant):
+        with pytest.raises(Exception, match="Failed to save to Shopify"):
+            create_draft_product(
+                title="Silk Top",
+                body_html="<div>desc</div>",
+                vendor="Zara",
+                tags=["chic"],
+                size="M",
+                price="29.99",
+                sku=None,
+            )
+
+
+def test_attach_product_image_returns_bool_on_save():
+    from unittest.mock import MagicMock
+    from services.shopify import attach_product_image
+
+    mock_img = MagicMock()
+    mock_img.save.return_value = True
+    with patch("services.shopify.products.shopify.Image", return_value=mock_img):
+        assert attach_product_image(777, "https://signed.example.com/a.jpg", "folder/a.jpg") is True
+    assert mock_img.product_id == 777
+    assert mock_img.src == "https://signed.example.com/a.jpg"
+
+    mock_img.save.return_value = False
+    mock_img.errors.full_messages.return_value = ["bad image"]
+    with patch("services.shopify.products.shopify.Image", return_value=mock_img):
+        assert attach_product_image(777, "https://signed.example.com/a.jpg", "folder/a.jpg") is False
+
+
+def test_build_admin_product_url():
+    from services.shopify import build_admin_product_url
+
+    assert (
+        build_admin_product_url("https://my-boutique.myshopify.com/admin", 987)
+        == "https://admin.shopify.com/store/my-boutique/products/987"
+    )
+    assert (
+        build_admin_product_url("my-boutique.myshopify.com", 987)
+        == "https://admin.shopify.com/store/my-boutique/products/987"
+    )
