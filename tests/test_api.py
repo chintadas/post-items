@@ -133,6 +133,30 @@ def test_list_all_items_processes_newly_arrived_folders(mock_get_folders, mock_p
     mock_process.assert_any_call("folder2", item_index=1, total_items=1)
 
 
+@patch("main.process_folder_listing", new_callable=AsyncMock)
+@patch("main.get_pending_folders")
+def test_list_all_items_does_not_requeue_failed_folders(mock_get_folders, mock_process, api_client, api_headers):
+    # folder-bad fails on pass 1 and is still returned on pass 2 alongside a newly arrived folder-new.
+    mock_get_folders.side_effect = [
+        ["folder-bad"],
+        ["folder-bad", "folder-new"],
+        ["folder-bad"],
+    ]
+    mock_process.side_effect = [
+        Exception("Permanent error"),
+        {"status": "success", "product_id": 333},
+    ]
+
+    with patch("main.send_pushover") as mock_pushover:
+        response = api_client.post("/list-all-items", headers=api_headers)
+
+    assert response.status_code == 200
+    assert mock_process.call_count == 2
+    mock_process.assert_any_call("folder-bad", item_index=1, total_items=1)
+    mock_process.assert_any_call("folder-new", item_index=1, total_items=1)
+    mock_pushover.assert_called_once_with("❌ Error listing folder-bad: Permanent error")
+
+
 @patch("main.get_pending_folders")
 def test_list_all_items_no_folders(mock_get_folders, api_client, api_headers):
     mock_get_folders.return_value = []
@@ -150,6 +174,23 @@ def test_list_all_items_unauthorized(api_client, invalid_headers):
     response = api_client.post("/list-all-items", headers=invalid_headers)
     assert response.status_code == 403
     assert response.json() == {"detail": "Unauthorized"}
+
+
+def test_list_item_already_processing(api_client, api_headers):
+    import main
+
+    main.in_flight_folders.add("folder-busy")
+    try:
+        with patch("main.process_folder_listing", new_callable=AsyncMock) as mock_process:
+            response = api_client.post("/list-item/folder-busy", headers=api_headers)
+
+        assert response.status_code == 200
+        data = response.json()
+        assert data["status"] == "already_processing"
+        assert "folder-busy" in data["message"]
+        mock_process.assert_not_called()
+    finally:
+        main.in_flight_folders.discard("folder-busy")
 
 
 def test_list_all_items_already_processing(api_client, api_headers):

@@ -1,6 +1,7 @@
 import io
 import logging
 import os
+import threading
 from typing import List
 from datetime import timedelta
 from PIL import Image, ImageOps
@@ -9,6 +10,7 @@ from config import GCS_BUCKET_NAME
 
 logger = logging.getLogger(__name__)
 
+_gcs_lock = threading.Lock()
 _storage_client = None
 _buckets: dict[str, storage.Bucket] = {}
 
@@ -19,17 +21,23 @@ VIDEO_EXTENSIONS = (".mov", ".mp4")
 def get_storage_client() -> storage.Client:
     """Lazily initializes and caches the GCS storage client."""
     global _storage_client
-    if _storage_client is None:
-        _storage_client = storage.Client()
-    return _storage_client
+    with _gcs_lock:
+        if _storage_client is None:
+            _storage_client = storage.Client()
+        return _storage_client
 
 
 def get_bucket(bucket_name: str | None = None) -> storage.Bucket:
     """Lazily retrieves and caches a GCS bucket handle."""
     resolved_name = bucket_name or GCS_BUCKET_NAME
-    if resolved_name not in _buckets:
-        _buckets[resolved_name] = get_storage_client().bucket(resolved_name)
-    return _buckets[resolved_name]
+    with _gcs_lock:
+        if resolved_name in _buckets:
+            return _buckets[resolved_name]
+    client = get_storage_client()
+    with _gcs_lock:
+        if resolved_name not in _buckets:
+            _buckets[resolved_name] = client.bucket(resolved_name)
+        return _buckets[resolved_name]
 
 
 def ensure_image_size_limit(

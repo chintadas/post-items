@@ -270,3 +270,27 @@ async def test_process_folder_listing_downloads_each_image_once(
         assert blobs_by_path[path].download_as_bytes.call_count == 1
         assert blobs_by_path[path].upload_from_string.call_count == 1
         assert blobs_by_path[path].generate_signed_url.call_count == 1
+
+
+def test_get_bucket_initialization_is_thread_safe():
+    import concurrent.futures
+    import services.gcs as gcs_service
+
+    orig_client = gcs_service._storage_client
+    orig_buckets = gcs_service._buckets
+    gcs_service._storage_client = None
+    gcs_service._buckets = {}
+    try:
+        mock_bucket = MagicMock()
+        mock_client = MagicMock()
+        mock_client.bucket.return_value = mock_bucket
+        with patch("services.gcs.storage.Client", return_value=mock_client) as mock_client_cls:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+                buckets = list(pool.map(lambda _: gcs_service.get_bucket("shared-bucket"), range(8)))
+
+        assert all(b is mock_bucket for b in buckets)
+        mock_client_cls.assert_called_once()
+        mock_client.bucket.assert_called_once_with("shared-bucket")
+    finally:
+        gcs_service._storage_client = orig_client
+        gcs_service._buckets = orig_buckets

@@ -11,7 +11,7 @@ Phases 1–3 keep execution strictly single-threaded while eliminating shared-st
 
 | Phase | Title | Threads | Status | Goal |
 | :--- | :--- | :---: | :---: | :--- |
-| Phase 1 | Thread-Safety Foundations & Guardrails | 1 | Not started | Fix shared-state races, add thread/folder logging, prevent duplicate/infinite folder processing |
+| Phase 1 | Thread-Safety Foundations & Guardrails | 1 | Done | Fix shared-state races, add thread/folder logging, prevent duplicate/infinite folder processing |
 | Phase 2 | Shopify Session Reuse & Static Lookup Caching | 1 | Not started | Reuse OAuth token and cache static Shopify/GCP metadata to cut per-folder API calls |
 | Phase 3 | Rate-Limit & Transient-Error Resilience | 1 | Not started | Backoff/retry on Shopify 429/`THROTTLED`/`401`/`5xx` and standardize Gemini `429` detection |
 | Phase 4 | Configurable 2-Thread Batch Execution | 1 -> 2 | Not started | Parallelize `/list-all-items` behind `LISTING_MAX_WORKERS` with safe cancellation and rollback |
@@ -25,24 +25,24 @@ Phases 1–3 keep execution strictly single-threaded while eliminating shared-st
 
 ### Tasks
 
-- [ ] **Lock lazy GCS singletons** (`services/gcs.py`)
+- [x] **Lock lazy GCS singletons** (`services/gcs.py`)
   - Add a module-level `_gcs_lock = threading.Lock()` protecting initialization of `_storage_client` and `_buckets[resolved_name]` in `get_storage_client()` / `get_bucket()`.
-- [ ] **Make logs thread- and folder-traceable** (`main.py`, `services/listing_service.py`)
+- [x] **Make logs thread- and folder-traceable** (`main.py`, `services/listing_service.py`)
   - Update the logging format in `main.py` to include `%(threadName)s`:
     `%(asctime)s [%(levelname)s] [%(threadName)s] %(name)s - %(message)s`
   - Include `folder_name` in key start, finish, and error log lines in `services/listing_service.py` so interleaved logs stay readable.
-- [ ] **Add process-wide folder coordination** (`main.py`)
+- [x] **Add process-wide folder coordination** (`main.py`)
   - Guard `is_processing` with a `threading.Lock()`.
   - Track `in_flight_folders: set[str]` protected by that lock so `/list-item/{folder_name}` and `/list-all-items` cannot process the same folder concurrently (return an `"already_processing"` response if already in flight).
   - Track `failed_folders: set[str]` per `/list-all-items` run and exclude them from subsequent `get_pending_folders()` passes inside the `while` loop so a permanently failing folder does not loop infinitely.
 
 ### Verification
 
-- [ ] Add unit tests for:
+- [x] Add unit tests for:
   - Concurrent `get_bucket()` initialization under `_gcs_lock`.
   - `/list-item/{folder_name}` rejection when that folder is already in flight.
   - Failed folders not being re-queued across `get_pending_folders()` passes in `/list-all-items`.
-- [ ] Run `pytest -v` and confirm a normal `/list-all-items` run behaves identically.
+- [x] Run `pytest -v` and confirm a normal `/list-all-items` run behaves identically.
 
 ---
 

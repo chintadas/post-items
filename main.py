@@ -5,7 +5,7 @@ import threading
 
 logging.basicConfig(
     level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(name)s - %(message)s",
+    format="%(asctime)s [%(levelname)s] [%(threadName)s] %(name)s - %(message)s",
     datefmt="%Y-%m-%d %H:%M:%S"
 )
 logger = logging.getLogger(__name__)
@@ -27,18 +27,43 @@ class PromptExperimentRequest(BaseModel):
     prompt: str
 
 is_processing = False
+_processing_lock = threading.Lock()
+in_flight_folders: set[str] = set()
+
+
+def _try_acquire_folder(folder_name: str) -> bool:
+    """Marks a folder as in flight if not already being processed."""
+    with _processing_lock:
+        if folder_name in in_flight_folders:
+            return False
+        in_flight_folders.add(folder_name)
+        return True
+
+
+def _release_folder(folder_name: str) -> None:
+    """Removes a folder from the in-flight set."""
+    with _processing_lock:
+        in_flight_folders.discard(folder_name)
+
 
 async def process_folders_in_background(folders: list[str]):
     global is_processing
+    failed_folders: set[str] = set()
     try:
         current_folders = folders
         stop_processing = False
         while current_folders and not stop_processing:
             total_folders = len(current_folders)
             for idx, folder_name in enumerate(current_folders, start=1):
+                if not _try_acquire_folder(folder_name):
+                    logger.info(
+                        f"Skipping folder '{folder_name}' ({idx}/{total_folders}): already being processed."
+                    )
+                    continue
                 try:
                     await process_folder_listing(folder_name, item_index=idx, total_items=total_folders)
                 except Exception as e:
+                    failed_folders.add(folder_name)
                     error_msg = str(e)
                     logger.error(f"Error listing {folder_name}: {e}", exc_info=True)
                     try:
@@ -51,12 +76,14 @@ async def process_folders_in_background(folders: list[str]):
                         stop_processing = True
                         break
                 finally:
-                    logger.info(f"{idx}/{len(current_folders)} folder '{folder_name}' processed")
+                    _release_folder(folder_name)
+                    logger.info(f"{idx}/{total_folders} folder '{folder_name}' processed")
             if stop_processing:
                 break
-            current_folders = get_pending_folders()
+            current_folders = [f for f in get_pending_folders() if f not in failed_folders]
     finally:
-        is_processing = False
+        with _processing_lock:
+            is_processing = False
 
 # --- API Endpoints ---
 
@@ -71,6 +98,11 @@ api_router = APIRouter(dependencies=[Depends(verify_api_key)])
 
 @api_router.post("/list-item/{folder_name}")
 async def list_item(folder_name: str):
+    if not _try_acquire_folder(folder_name):
+        return {
+            "status": "already_processing",
+            "message": f"Folder '{folder_name}' is already being processed.",
+        }
     try:
         result = await process_folder_listing(folder_name)
         return result
@@ -80,23 +112,34 @@ async def list_item(folder_name: str):
         error_msg = str(e)
         send_pushover(f"❌ Error listing {folder_name}: {error_msg}")
         return {"status": "error", "error_msg": error_msg}
+    finally:
+        _release_folder(folder_name)
 
 @api_router.post("/list-all-items")
 async def list_all_items():
     global is_processing
-    if is_processing:
-        return {
-            "status": "already_running",
-            "message": "A background task is already processing folders. Please try again later.",
-            "processed": 0,
-        }
+    with _processing_lock:
+        if is_processing:
+            return {
+                "status": "already_running",
+                "message": "A background task is already processing folders. Please try again later.",
+                "processed": 0,
+            }
+        is_processing = True
 
-    folders = get_pending_folders()
+    try:
+        folders = get_pending_folders()
+    except Exception:
+        with _processing_lock:
+            is_processing = False
+        raise
+
     logger.info(f"Found {len(folders)} folders to process")
     if not folders:
+        with _processing_lock:
+            is_processing = False
         return {"status": "success", "message": "No pending folders found.", "processed": 0}
 
-    is_processing = True
     thread = threading.Thread(
         target=lambda: asyncio.run(process_folders_in_background(folders)),
         daemon=True,

@@ -47,11 +47,12 @@ def format_listing_price(raw_price: object) -> str:
 
 async def process_folder_listing(folder_name: str, item_index: int = 1, total_items: int = 1) -> dict:
     """Lists one folder to Shopify and returns operation metadata."""
+    logger.info(f"[{folder_name}] Starting listing ({item_index}/{total_items}).")
     image_paths, video_paths = get_media_paths_for_folder(folder_name)
     if not image_paths:
         raise ValueError("No images found in that folder.")
 
-    logger.info(f"Found {len(image_paths)} images for folder '{folder_name}': {image_paths}")
+    logger.info(f"[{folder_name}] Found {len(image_paths)} images: {image_paths}")
     image_bytes_by_path = download_images(image_paths)
     data = await analyze_images_via_vlm(image_paths, image_bytes_by_path=image_bytes_by_path)
     sku_result = await asyncio.to_thread(resolve_sku_for_listing, data)
@@ -72,15 +73,15 @@ async def process_folder_listing(folder_name: str, item_index: int = 1, total_it
     if inv_item_id:
         try:
             set_inventory_quantity(inv_item_id, 1)
-            logger.info("Set inventory quantity to 1 for variant.")
+            logger.info(f"[{folder_name}] Set inventory quantity to 1 for variant.")
         except Exception as e:
-            logger.warning(f"Failed to set inventory quantity: {e}")
+            logger.warning(f"[{folder_name}] Failed to set inventory quantity: {e}")
 
         try:
             update_inventory_item_customs(inv_item_id, "US")
-            logger.info("Set country of origin to 'US' for variant inventory item.")
+            logger.info(f"[{folder_name}] Set country of origin to 'US' for variant inventory item.")
         except Exception as e:
-            logger.warning(f"Failed to set country of origin on inventory item: {e}")
+            logger.warning(f"[{folder_name}] Failed to set country of origin on inventory item: {e}")
 
     # Set the Shopify product category (standardized taxonomy)
     try:
@@ -100,7 +101,7 @@ async def process_folder_listing(folder_name: str, item_index: int = 1, total_it
             source="Preloved",
         )
     except Exception as e:
-        logger.warning(f"Failed to set Shopify product category or metafields: {e}")
+        logger.warning(f"[{folder_name}] Failed to set Shopify product category or metafields: {e}")
 
     # Add images sequentially after product creation
     # Attempting to add many images in the initial product.save()
@@ -114,25 +115,24 @@ async def process_folder_listing(folder_name: str, item_index: int = 1, total_it
         try:
             ensure_image_size_limit(path, image_data=image_bytes_by_path.pop(path, None))
         except Exception as e:
-            logger.warning(f"Error checking/resizing image {path}: {e}")
+            logger.warning(f"[{folder_name}] Error checking/resizing image {path}: {e}")
 
         # Pass bust_cache=True so the cache-busting timestamp is properly signed by GCS
         attach_product_image(product_id, generate_signed_url(path, bust_cache=True), path)
 
-    logger.info(f"Shopify save successful for folder '{folder_name}'.")
-    logger.info(f"Shopify product id: {product_id}")
+    logger.info(f"[{folder_name}] Shopify save successful (product id: {product_id}).")
 
     published_count = publish_product_to_all_channels(product_id)
     if published_count:
-        logger.info(f"Published product {product_id} to {published_count} Shopify channel(s).")
+        logger.info(f"[{folder_name}] Published product {product_id} to {published_count} Shopify channel(s).")
 
     if video_paths:
         try:
-            logger.info(f"Attempting to upload {len(video_paths)} video(s) to Shopify...")
+            logger.info(f"[{folder_name}] Attempting to upload {len(video_paths)} video(s) to Shopify...")
             upload_videos_to_shopify(product_id, video_paths)
-            logger.info(f"Successfully uploaded {len(video_paths)} video(s) to Shopify product media.")
+            logger.info(f"[{folder_name}] Successfully uploaded {len(video_paths)} video(s) to Shopify product media.")
         except Exception as e:
-            logger.error(f"Failed to upload videos to Shopify: {e}", exc_info=True)
+            logger.error(f"[{folder_name}] Failed to upload videos to Shopify: {e}", exc_info=True)
 
     move_folder_to_listed(folder_name)
     admin_url = build_admin_product_url(SHOPIFY_SHOP_URL, product_id)
@@ -152,6 +152,7 @@ async def process_folder_listing(folder_name: str, item_index: int = 1, total_it
     }
     if sku_result.reason:
         result["sku_reason"] = sku_result.reason
+    logger.info(f"[{folder_name}] Finished listing product {product_id} ({item_index}/{total_items}).")
     return result
 
 async def preview_folder_listing_data(folder_name: str, prompt: str) -> dict:
