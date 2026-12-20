@@ -1,5 +1,7 @@
 from services.shopify.client import (
+    activate_shopify_session,
     activate_shopify_session_with_fresh_token,
+    clear_shopify_caches,
     fetch_shopify_access_token,
     get_shop_domain,
     get_shopify_access_token,
@@ -14,6 +16,7 @@ from services.shopify.products import (
     attach_product_image,
     build_admin_product_url,
     create_draft_product,
+    fetch_primary_location_gid,
     fetch_publications,
     publish_product_to_all_channels,
     set_inventory_quantity,
@@ -30,11 +33,14 @@ from services.shopify.taxonomy import (
 
 __all__ = [
     "CATEGORY_TAXO_RULES",
+    "activate_shopify_session",
     "activate_shopify_session_with_fresh_token",
     "attach_product_image",
     "build_admin_product_url",
+    "clear_shopify_caches",
     "create_draft_product",
     "delete_archived_products",
+    "fetch_primary_location_gid",
     "fetch_publications",
     "fetch_shopify_access_token",
     "get_shop_domain",

@@ -1,5 +1,6 @@
 import logging
 import threading
+import time
 from typing import Optional
 from urllib.parse import urlparse
 
@@ -63,11 +64,55 @@ def get_shopify_access_token(force_refresh: bool = False) -> str:
         return _shopify_access_token
 
 
-def activate_shopify_session_with_fresh_token() -> None:
-    """Fetches a fresh access token and activates Shopify session."""
-    access_token = get_shopify_access_token(force_refresh=True)
+def activate_shopify_session(force_refresh: bool = False) -> None:
+    """Activates the thread-local Shopify REST session using the cached or refreshed token."""
+    access_token = get_shopify_access_token(force_refresh=force_refresh)
     session = shopify.Session(get_shop_domain(SHOPIFY_SHOP_URL), SHOPIFY_API_VERSION, access_token)
     shopify.ShopifyResource.activate_session(session)
+
+
+def activate_shopify_session_with_fresh_token() -> None:
+    """Fetches a fresh access token and activates Shopify session."""
+    activate_shopify_session(force_refresh=True)
+
+
+DEFAULT_CACHE_TTL_SECONDS = 900  # 15 minutes
+
+
+class _TTLCache:
+    """Simple thread-safe TTL cache backed by time.monotonic()."""
+
+    def __init__(self, ttl_seconds: float = DEFAULT_CACHE_TTL_SECONDS):
+        self.ttl_seconds = ttl_seconds
+        self._lock = threading.Lock()
+        self._entries: dict[str, tuple[float, object]] = {}
+
+    def get(self, key: str):
+        with self._lock:
+            entry = self._entries.get(key)
+            if entry is None:
+                return None
+            expires_at, value = entry
+            if time.monotonic() >= expires_at:
+                del self._entries[key]
+                return None
+            return value
+
+    def set(self, key: str, value: object) -> None:
+        with self._lock:
+            self._entries[key] = (time.monotonic() + self.ttl_seconds, value)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+
+
+_metadata_cache = _TTLCache()
+
+
+def clear_shopify_caches() -> None:
+    """Clears cached Shopify metadata (locations, publications, metaobjects)."""
+    _metadata_cache.clear()
 
 
 def run_graphql_query(query: str, variables: dict = None, timeout: int = 30) -> dict:

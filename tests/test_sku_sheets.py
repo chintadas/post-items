@@ -197,3 +197,21 @@ def test_resolve_sku_for_listing_non_fatal_on_sheets_or_gemini_error(monkeypatch
     assert gemini_err.status == "error"
     assert gemini_err.sku is None
     assert "Gemini timeout" in gemini_err.reason
+
+
+def test_sheets_credentials_are_cached_and_thread_safe():
+    import concurrent.futures
+    import services.sheets as sheets_service
+
+    orig_creds = sheets_service._cached_credentials
+    sheets_service._cached_credentials = None
+    fake_creds = object()
+    try:
+        with patch("services.sheets.google.auth.default", return_value=(fake_creds, "proj")) as mock_default:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+                results = list(pool.map(lambda _: sheets_service._get_credentials(), range(8)))
+
+        assert all(c is fake_creds for c in results)
+        mock_default.assert_called_once_with(scopes=sheets_service.SHEETS_READONLY_SCOPES)
+    finally:
+        sheets_service._cached_credentials = orig_creds

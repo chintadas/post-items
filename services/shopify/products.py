@@ -23,7 +23,7 @@ def create_draft_product(
     sku: Optional[str] = None,
 ) -> tuple[int, Optional[int]]:
     """Creates a draft Shopify product with a single Size variant and returns (product_id, inventory_item_id)."""
-    client.activate_shopify_session_with_fresh_token()
+    client.activate_shopify_session(force_refresh=False)
     new_product = shopify.Product()
     new_product.title = title
     new_product.body_html = body_html
@@ -194,8 +194,14 @@ def upload_videos_to_shopify(product_id: int, video_paths: List[str]) -> None:
         raise ValueError(f"Shopify media user errors: {media_user_errors}")
 
 
-def fetch_publications() -> list:
+def fetch_publications(use_cache: bool = True) -> list:
     """Returns all Shopify publications (sales channels) as a list of {id, name} dicts."""
+    cache_key = "publications"
+    if use_cache:
+        cached = client._metadata_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
     publications_query = """
     query GetPublications {
       publications(first: 250) {
@@ -207,7 +213,35 @@ def fetch_publications() -> list:
     }
     """
     query_payload = client.run_graphql_query(publications_query)
-    return query_payload.get("data", {}).get("publications", {}).get("nodes", [])
+    nodes = query_payload.get("data", {}).get("publications", {}).get("nodes", [])
+    if use_cache and nodes:
+        client._metadata_cache.set(cache_key, nodes)
+    return nodes
+
+
+def fetch_primary_location_gid(use_cache: bool = True) -> Optional[str]:
+    """Returns the first active Shopify Location GID via GraphQL, cached with TTL."""
+    cache_key = "primary_location_gid"
+    if use_cache:
+        cached = client._metadata_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+    locations_query = """
+    query GetPrimaryLocation {
+      locations(first: 1) {
+        nodes {
+          id
+        }
+      }
+    }
+    """
+    query_payload = client.run_graphql_query(locations_query)
+    nodes = query_payload.get("data", {}).get("locations", {}).get("nodes", [])
+    location_gid = nodes[0].get("id") if nodes else None
+    if use_cache and location_gid:
+        client._metadata_cache.set(cache_key, location_gid)
+    return location_gid
 
 
 def publish_product_to_all_channels(product_id: int, publication_ids: Optional[List[str]] = None) -> int:
@@ -257,13 +291,11 @@ def publish_product_to_all_channels(product_id: int, publication_ids: Optional[L
 
 def set_inventory_quantity(inventory_item_id: int, quantity: int = 1) -> None:
     """Sets the available inventory quantity using the inventorySetQuantities GraphQL mutation."""
-    # Fetch first active location using python shopify API
-    locations = shopify.Location.find()
-    if not locations:
+    location_gid = fetch_primary_location_gid()
+    if not location_gid:
         logger.warning("No locations found to set inventory.")
         return
 
-    location_gid = f"gid://shopify/Location/{locations[0].id}"
     inventory_item_gid = f"gid://shopify/InventoryItem/{inventory_item_id}"
 
     idempotency_key = str(uuid.uuid4())

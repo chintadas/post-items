@@ -1,5 +1,6 @@
 import logging
 import re
+import threading
 from urllib.parse import quote
 
 import google.auth
@@ -11,6 +12,9 @@ logger = logging.getLogger(__name__)
 
 SHEETS_READONLY_SCOPES = ["https://www.googleapis.com/auth/spreadsheets.readonly"]
 SHEETS_API_BASE = "https://sheets.googleapis.com/v4/spreadsheets"
+
+_credentials_lock = threading.Lock()
+_cached_credentials = None
 
 
 def _cell_text(row: list, index: int) -> str:
@@ -56,10 +60,18 @@ def parse_sku_rows(rows: list[list]) -> dict[str, str]:
     return bag_map
 
 
+def _get_credentials():
+    """Lazily loads and caches default GCP credentials under a lock."""
+    global _cached_credentials
+    with _credentials_lock:
+        if _cached_credentials is None:
+            _cached_credentials, _ = google.auth.default(scopes=SHEETS_READONLY_SCOPES)
+        return _cached_credentials
+
+
 def _get_authorized_session() -> AuthorizedSession:
-    """Lazily builds an AuthorizedSession using default GCP credentials."""
-    credentials, _ = google.auth.default(scopes=SHEETS_READONLY_SCOPES)
-    return AuthorizedSession(credentials)
+    """Builds a fresh AuthorizedSession backed by cached GCP credentials."""
+    return AuthorizedSession(_get_credentials())
 
 
 def _format_a1_range(sheet_name: str, cell_range: str = "A:D") -> str:

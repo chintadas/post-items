@@ -308,7 +308,7 @@ def test_create_draft_product_sets_fields_variant_and_returns_ids():
     mock_product.variants = [mock_variant]
     mock_product.save.return_value = True
 
-    with patch("services.shopify.client.activate_shopify_session_with_fresh_token") as mock_session, \
+    with patch("services.shopify.client.activate_shopify_session") as mock_session, \
          patch("services.shopify.products.shopify.Product", return_value=mock_product), \
          patch("services.shopify.products.shopify.Variant", return_value=mock_variant) as mock_variant_cls:
         product_id, inv_id = create_draft_product(
@@ -321,7 +321,7 @@ def test_create_draft_product_sets_fields_variant_and_returns_ids():
             sku="TOP-S-M-1",
         )
 
-    mock_session.assert_called_once()
+    mock_session.assert_called_once_with(force_refresh=False)
     assert product_id == 123
     assert inv_id == 456
     assert mock_product.title == "Silk Top"
@@ -338,7 +338,7 @@ def test_create_draft_product_sets_fields_variant_and_returns_ids():
     }
 
     mock_product.save.return_value = False
-    with patch("services.shopify.client.activate_shopify_session_with_fresh_token"), \
+    with patch("services.shopify.client.activate_shopify_session"), \
          patch("services.shopify.products.shopify.Product", return_value=mock_product), \
          patch("services.shopify.products.shopify.Variant", return_value=mock_variant):
         with pytest.raises(Exception, match="Failed to save to Shopify"):
@@ -381,3 +381,80 @@ def test_build_admin_product_url():
         build_admin_product_url("my-boutique.myshopify.com", 987)
         == "https://admin.shopify.com/store/my-boutique/products/987"
     )
+
+
+def test_activate_shopify_session_reuses_cached_token():
+    import services.shopify.client as shopify_client
+
+    with patch.object(shopify_client, "get_shopify_access_token", return_value="tok-cached") as mock_get_tok, \
+         patch.object(shopify_client.shopify, "Session") as mock_session_cls, \
+         patch.object(shopify_client.shopify.ShopifyResource, "activate_session") as mock_activate:
+        shopify_client.activate_shopify_session()
+        shopify_client.activate_shopify_session_with_fresh_token()
+
+    assert mock_get_tok.call_args_list[0].kwargs == {"force_refresh": False}
+    assert mock_get_tok.call_args_list[1].kwargs == {"force_refresh": True}
+    assert mock_session_cls.call_count == 2
+    assert mock_activate.call_count == 2
+
+
+def test_fetch_publications_caches_and_respects_ttl():
+    from services.shopify import fetch_publications
+    import services.shopify.client as shopify_client
+
+    with patch("services.shopify.client.run_graphql_query") as mock_gql, \
+         patch.object(shopify_client.time, "monotonic") as mock_time:
+        mock_time.side_effect = [100.0, 110.0, 100.0 + shopify_client.DEFAULT_CACHE_TTL_SECONDS, 1100.0]
+        mock_gql.return_value = {"data": {"publications": {"nodes": PUBLICATIONS}}}
+
+        first = fetch_publications()
+        second = fetch_publications()
+        third = fetch_publications()  # TTL expired -> re-fetches
+        fourth = fetch_publications(use_cache=False)
+
+    assert first == PUBLICATIONS
+    assert second == PUBLICATIONS
+    assert third == PUBLICATIONS
+    assert fourth == PUBLICATIONS
+    assert mock_gql.call_count == 3
+
+
+def test_fetch_primary_location_gid_caches_and_used_by_set_inventory():
+    from services.shopify import fetch_primary_location_gid, set_inventory_quantity
+
+    with patch("services.shopify.client.run_graphql_query") as mock_gql:
+        mock_gql.side_effect = [
+            {"data": {"locations": {"nodes": [{"id": "gid://shopify/Location/42"}]}}},
+            {"data": {"inventorySetQuantities": {"userErrors": []}}},
+        ]
+
+        assert fetch_primary_location_gid() == "gid://shopify/Location/42"
+        assert fetch_primary_location_gid() == "gid://shopify/Location/42"
+        set_inventory_quantity(555, 1)
+
+    assert mock_gql.call_count == 2
+    assert mock_gql.call_args_list[1].args[1]["input"]["quantities"][0]["locationId"] == "gid://shopify/Location/42"
+
+
+def test_resolve_metaobject_gid_caches_by_type_and_skips_empty():
+    from services.shopify import resolve_metaobject_gid
+
+    gender_nodes = [
+        {"id": "gid://shopify/Metaobject/1", "handle": "female", "displayName": "Female"},
+        {"id": "gid://shopify/Metaobject/2", "handle": "male", "displayName": "Male"},
+    ]
+
+    with patch("services.shopify.client.run_graphql_query") as mock_gql:
+        mock_gql.side_effect = [
+            {"data": {"metaobjects": {"nodes": gender_nodes}}},
+            {"data": {"metaobjects": {"nodes": []}}},
+            {"data": {"metaobjects": {"nodes": []}}},
+        ]
+
+        assert resolve_metaobject_gid("shopify--target-gender", "Female") == "gid://shopify/Metaobject/1"
+        assert resolve_metaobject_gid("shopify--target-gender", "Male") == "gid://shopify/Metaobject/2"
+        # Empty result should not be cached.
+        assert resolve_metaobject_gid("shopify--size", "M") is None
+        assert resolve_metaobject_gid("shopify--size", "M") is None
+
+    assert mock_gql.call_count == 3

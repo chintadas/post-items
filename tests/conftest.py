@@ -24,7 +24,15 @@ os.environ["SKU_SPREADSHEET_ID"] = ""
 
 from fastapi.testclient import TestClient  # noqa: E402
 from main import app  # noqa: E402
+from services.shopify.client import clear_shopify_caches  # noqa: E402
 from services.sku import SkuResolution  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def reset_shopify_caches():
+    clear_shopify_caches()
+    yield
+    clear_shopify_caches()
 
 
 @pytest.fixture(scope="session")

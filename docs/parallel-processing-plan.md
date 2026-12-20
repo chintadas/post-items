@@ -12,7 +12,7 @@ Phases 1–3 keep execution strictly single-threaded while eliminating shared-st
 | Phase | Title | Threads | Status | Goal |
 | :--- | :--- | :---: | :---: | :--- |
 | Phase 1 | Thread-Safety Foundations & Guardrails | 1 | Done | Fix shared-state races, add thread/folder logging, prevent duplicate/infinite folder processing |
-| Phase 2 | Shopify Session Reuse & Static Lookup Caching | 1 | Not started | Reuse OAuth token and cache static Shopify/GCP metadata to cut per-folder API calls |
+| Phase 2 | Shopify Session Reuse & Static Lookup Caching | 1 | Done (unit-tested) | Reuse OAuth token and cache static Shopify/GCP metadata to cut per-folder API calls |
 | Phase 3 | Rate-Limit & Transient-Error Resilience | 1 | Not started | Backoff/retry on Shopify 429/`THROTTLED`/`401`/`5xx` and standardize Gemini `429` detection |
 | Phase 4 | Configurable 2-Thread Batch Execution | 1 -> 2 | Not started | Parallelize `/list-all-items` behind `LISTING_MAX_WORKERS` with safe cancellation and rollback |
 | Phase 5 | Scaling to 3 Threads & Cleanup *(Optional)* | 2 -> 3 | Not started | Test 3 workers, optionally migrate REST calls to GraphQL, harden server reload behavior |
@@ -52,24 +52,24 @@ Phases 1–3 keep execution strictly single-threaded while eliminating shared-st
 
 ### Tasks
 
-- [ ] **Reuse the cached Shopify OAuth token for REST sessions** (`services/shopify/client.py`, `services/shopify/products.py`)
+- [x] **Reuse the cached Shopify OAuth token for REST sessions** (`services/shopify/client.py`, `services/shopify/products.py`)
   - Add `activate_shopify_session(force_refresh: bool = False)` that calls `get_shopify_access_token(force_refresh=force_refresh)` and activates `shopify.ShopifyResource` on the calling thread.
   - Keep `activate_shopify_session_with_fresh_token()` as a thin wrapper calling `activate_shopify_session(force_refresh=True)` for backwards compatibility.
   - Update `create_draft_product()` in `services/shopify/products.py` to call `activate_shopify_session(force_refresh=False)`.
-- [ ] **Cache static Shopify store metadata with a thread-safe TTL (e.g., 15 minutes)** (`services/shopify/products.py`, `services/shopify/taxonomy.py`)
+- [x] **Cache static Shopify store metadata with a thread-safe TTL (e.g., 15 minutes)** (`services/shopify/products.py`, `services/shopify/taxonomy.py`)
   - **Primary location GID** (`set_inventory_quantity()` in `services/shopify/products.py`): cache the first active location ID. *(Bonus: switch this lookup to GraphQL `locations(first: 1)` so it does not depend on `shopifyapi` REST state.)*
   - **Publications list** (`fetch_publications()` in `services/shopify/products.py`): cache with TTL plus an optional `use_cache: bool = True` parameter.
   - **Metaobject lists by type** (`resolve_metaobject_gid()` in `services/shopify/taxonomy.py`): cache the `nodes` list per `type_name` (`shopify--target-gender`, `shopify--size`, `shopify--shoe-size`) with TTL.
   - Provide a `clear_shopify_caches()` helper for clean test isolation.
-- [ ] **Reuse GCP credentials in the Google Sheets client** (`services/sheets.py`)
+- [x] **Reuse GCP credentials in the Google Sheets client** (`services/sheets.py`)
   - Cache `google.auth.default(scopes=SHEETS_READONLY_SCOPES)` credentials under a lock instead of re-initializing credentials on every item.
   - Keep each `AuthorizedSession` request thread-safe and keep reading live sheet values per item so manual SKU sheet edits take effect immediately.
 
 ### Verification
 
-- [ ] Add cache reset fixture in `tests/conftest.py` so existing Shopify tests remain isolated.
-- [ ] Add unit tests verifying cache hits, TTL expiry, and thread-safe concurrent access.
-- [ ] Run `pytest -v`.
+- [x] Add cache reset fixture in `tests/conftest.py` so existing Shopify tests remain isolated.
+- [x] Add unit tests verifying cache hits, TTL expiry, and thread-safe concurrent access.
+- [x] Run `pytest -v`.
 - [ ] Smoke-test 2–3 real folders and confirm identical Shopify drafts, inventory, taxonomy, metafields, and sales channels.
 
 ---

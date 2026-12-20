@@ -115,13 +115,13 @@ def update_product_category(product_id: int, category_string: str, title: Option
         logger.info(f"Successfully set Shopify product category for product {product_id}")
 
 
-def resolve_metaobject_gid(type_name: str, search_value: str) -> str:
-    """
-    Resolves a Shopify Metaobject GID by searching for its display name or handle.
-    Example: resolve_metaobject_gid('shopify--target-gender', 'Female')
-    """
-    if not search_value:
-        return None
+def _fetch_metaobjects(type_name: str, use_cache: bool = True) -> Optional[list]:
+    """Fetches metaobject nodes for a type, cached with TTL when non-empty."""
+    cache_key = f"metaobjects:{type_name}"
+    if use_cache:
+        cached = client._metadata_cache.get(cache_key)
+        if cached is not None:
+            return cached
 
     # We query for all metaobjects of this type and do a case-insensitive match.
     # Standard taxonomy metaobjects are usually few enough to fetch in one go (or first 100).
@@ -144,6 +144,22 @@ def resolve_metaobject_gid(type_name: str, search_value: str) -> str:
         return None
 
     nodes = payload.get("data", {}).get("metaobjects", {}).get("nodes", [])
+    if use_cache and nodes:
+        client._metadata_cache.set(cache_key, nodes)
+    return nodes
+
+
+def resolve_metaobject_gid(type_name: str, search_value: str, use_cache: bool = True) -> str:
+    """
+    Resolves a Shopify Metaobject GID by searching for its display name or handle.
+    Example: resolve_metaobject_gid('shopify--target-gender', 'Female')
+    """
+    if not search_value:
+        return None
+
+    nodes = _fetch_metaobjects(type_name, use_cache=use_cache)
+    if nodes is None:
+        return None
     if not nodes:
         logger.warning(f"No metaobjects found for type {type_name}. Ensure they are 'activated' in Shopify Admin.")
         return None
