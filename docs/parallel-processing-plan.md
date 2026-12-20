@@ -13,7 +13,7 @@ Phases 1–3 keep execution strictly single-threaded while eliminating shared-st
 | :--- | :--- | :---: | :---: | :--- |
 | Phase 1 | Thread-Safety Foundations & Guardrails | 1 | Done | Fix shared-state races, add thread/folder logging, prevent duplicate/infinite folder processing |
 | Phase 2 | Shopify Session Reuse & Static Lookup Caching | 1 | Done (unit-tested) | Reuse OAuth token and cache static Shopify/GCP metadata to cut per-folder API calls |
-| Phase 3 | Rate-Limit & Transient-Error Resilience | 1 | Not started | Backoff/retry on Shopify 429/`THROTTLED`/`401`/`5xx` and standardize Gemini `429` detection |
+| Phase 3 | Rate-Limit & Transient-Error Resilience | 1 | Done | Backoff/retry on Shopify 429/`THROTTLED`/`401`/`5xx` and standardize Gemini `429` detection |
 | Phase 4 | Configurable 2-Thread Batch Execution | 1 -> 2 | Not started | Parallelize `/list-all-items` behind `LISTING_MAX_WORKERS` with safe cancellation and rollback |
 | Phase 5 | Scaling to 3 Threads & Cleanup *(Optional)* | 2 -> 3 | Not started | Test 3 workers, optionally migrate REST calls to GraphQL, harden server reload behavior |
 
@@ -80,24 +80,24 @@ Phases 1–3 keep execution strictly single-threaded while eliminating shared-st
 
 ### Tasks
 
-- [ ] **Add retry/backoff to Shopify GraphQL** (`services/shopify/client.py`)
+- [x] **Add retry/backoff to Shopify GraphQL** (`services/shopify/client.py`)
   - Update `run_graphql_query()` to retry up to 3 times with exponential backoff + jitter (honoring `Retry-After` if present) on:
     - HTTP `429` and transient `502`, `503`, `504`.
     - GraphQL top-level errors where `extensions.code == "THROTTLED"`.
   - Keep the existing single-retry HTTP `401` token refresh.
-- [ ] **Add a thread-safe REST retry helper for `shopifyapi`** (`services/shopify/client.py`, `services/shopify/products.py`)
+- [x] **Add a thread-safe REST retry helper for `shopifyapi`** (`services/shopify/client.py`, `services/shopify/products.py`)
   - Add `run_shopify_rest_with_retry(operation)` catching:
     - `pyactiveresource.connection.UnauthorizedAccess` (`401`): refresh token once, re-activate session on the current thread, retry.
     - `pyactiveresource.connection.ClientError` with HTTP `429` or `ServerError` (`502`, `503`, `504`): sleep with backoff + jitter (respecting `Retry-After`) and retry.
   - Wrap `create_draft_product()` and `attach_product_image()` saves with `run_shopify_rest_with_retry()`.
-- [ ] **Standardize Gemini quota-exhausted detection** (`services/gemini.py`, `main.py`)
+- [x] **Standardize Gemini quota-exhausted detection** (`services/gemini.py`, `main.py`)
   - Extract a shared `is_resource_exhausted_error(exc: Exception) -> bool` helper so `429` / `RESOURCE_EXHAUSTED` detection is not duplicated.
   - Keep `sort_images_for_posting()` falling back to original image order on normal failures, while optionally surfacing/signaling quota exhaustion rather than silently hammering Gemini on subsequent folders.
 
 ### Verification
 
-- [ ] Add unit tests (with `time.sleep` patched) simulating HTTP `429`, GraphQL `THROTTLED`, `UnauthorizedAccess` (`401`), and `ServerError` (`503`) for both GraphQL and REST helpers, confirming retry recovery and bounded failure.
-- [ ] Run `pytest -v`.
+- [x] Add unit tests (with `time.sleep` patched) simulating HTTP `429`, GraphQL `THROTTLED`, `UnauthorizedAccess` (`401`), and `ServerError` (`503`) for both GraphQL and REST helpers, confirming retry recovery and bounded failure.
+- [x] Run `pytest -v`.
 
 ---
 

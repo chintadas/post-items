@@ -7,6 +7,7 @@ from services.shopify.client import (
     get_shopify_access_token,
     paginate_products_graphql,
     run_graphql_query,
+    run_shopify_rest_with_retry,
 )
 from services.shopify.maintenance import (
     delete_archived_products,
@@ -51,6 +52,7 @@ __all__ = [
     "resolve_category_taxo_rule",
     "resolve_metaobject_gid",
     "run_graphql_query",
+    "run_shopify_rest_with_retry",
     "set_category_metafields",
     "set_inventory_quantity",
     "update_inventory_item_customs",

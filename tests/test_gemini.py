@@ -215,3 +215,11 @@ async def test_gemini_uses_preloaded_bytes_and_accurate_mime_types():
     cls_parts = [c for c in mock_gen.call_args_list[1].kwargs["contents"] if hasattr(c, "inline_data")]
     assert [p.inline_data.mime_type for p in cls_parts] == ["image/jpeg", "image/png"]
     assert [p.inline_data.data for p in cls_parts] == [b"jpg-bytes", b"png-bytes"]
+
+
+def test_is_resource_exhausted_error():
+    from services.gemini import is_resource_exhausted_error
+
+    assert is_resource_exhausted_error(RuntimeError("429 RESOURCE_EXHAUSTED: Quota exceeded")) is True
+    assert is_resource_exhausted_error(RuntimeError("429 Too Many Requests")) is False
+    assert is_resource_exhausted_error(RuntimeError("500 INTERNAL")) is False

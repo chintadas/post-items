@@ -1,9 +1,11 @@
 import logging
+import random
 import threading
 import time
-from typing import Optional
+from typing import Callable, Optional, TypeVar
 from urllib.parse import urlparse
 
+from pyactiveresource.connection import ClientError, ServerError, UnauthorizedAccess
 import requests
 import shopify
 
@@ -115,9 +117,104 @@ def clear_shopify_caches() -> None:
     _metadata_cache.clear()
 
 
-def run_graphql_query(query: str, variables: dict = None, timeout: int = 30) -> dict:
+SHOPIFY_MAX_RETRIES = 3
+SHOPIFY_RETRY_BASE_DELAY_SECONDS = 0.5
+SHOPIFY_RETRYABLE_STATUS_CODES = {429, 502, 503, 504}
+_T = TypeVar("_T")
+
+
+def _parse_retry_after(headers) -> Optional[float]:
+    """Parses a numeric Retry-After header (seconds), returning None if missing or invalid."""
+    if not headers:
+        return None
+    raw = headers.get("Retry-After") or headers.get("retry-after")
+    if raw is None:
+        return None
+    try:
+        delay = float(str(raw).strip())
+    except ValueError:
+        return None
+    return delay if delay >= 0 else None
+
+
+def _compute_backoff_delay(
+    attempt: int,
+    retry_after: Optional[float] = None,
+    base_delay: float = SHOPIFY_RETRY_BASE_DELAY_SECONDS,
+) -> float:
+    """Uses Retry-After when available, otherwise exponential backoff with jitter."""
+    if retry_after is not None:
+        return retry_after
+    return base_delay * (2 ** attempt) + random.uniform(0, base_delay)
+
+
+def _is_graphql_throttled(errors: object) -> bool:
+    """Returns True when GraphQL top-level errors contain a THROTTLED code."""
+    if not isinstance(errors, list):
+        return False
+    return any(
+        isinstance(err, dict)
+        and isinstance(err.get("extensions"), dict)
+        and err["extensions"].get("code") == "THROTTLED"
+        for err in errors
+    )
+
+
+def _get_pyactiveresource_status(exc: Exception) -> Optional[int]:
+    """Extracts the HTTP status code from a pyactiveresource exception."""
+    code = getattr(exc, "code", None)
+    if code is None:
+        response = getattr(exc, "response", None)
+        if response is not None:
+            code = getattr(response, "code", None)
+            if code is None:
+                code = getattr(response, "status", None)
+    try:
+        return int(code) if code is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def run_shopify_rest_with_retry(
+    operation: Callable[[], _T],
+    max_retries: int = SHOPIFY_MAX_RETRIES,
+) -> _T:
+    """Executes a shopifyapi REST callable with 401 token refresh and 429/5xx backoff retry."""
+    auth_retried = False
+    retry_attempt = 0
+
+    while True:
+        try:
+            return operation()
+        except UnauthorizedAccess:
+            if auth_retried:
+                raise
+            logger.warning("Shopify REST returned 401 Unauthorized; refreshing token and retrying once.")
+            auth_retried = True
+            activate_shopify_session(force_refresh=True)
+        except (ClientError, ServerError) as exc:
+            status = _get_pyactiveresource_status(exc)
+            if status in SHOPIFY_RETRYABLE_STATUS_CODES and retry_attempt < max_retries:
+                headers = getattr(getattr(exc, "response", None), "headers", None)
+                delay = _compute_backoff_delay(retry_attempt, _parse_retry_after(headers))
+                logger.warning(
+                    f"Shopify REST returned HTTP {status}; retrying in {delay:.2f}s "
+                    f"(attempt {retry_attempt + 1}/{max_retries})."
+                )
+                time.sleep(delay)
+                retry_attempt += 1
+                continue
+            raise
+
+
+def run_graphql_query(
+    query: str,
+    variables: dict = None,
+    timeout: int = 30,
+    max_retries: int = SHOPIFY_MAX_RETRIES,
+) -> dict:
     """Helper method to run a Shopify GraphQL API query or mutation.
-    Handles access token injection, endpoint URL construction, and response parsing/errors.
+    Handles access token injection, 401 refresh, 429/5xx/THROTTLED backoff retry, and error parsing.
     """
     access_token = get_shopify_access_token()
     shop_domain = get_shop_domain(SHOPIFY_SHOP_URL)
@@ -133,18 +230,44 @@ def run_graphql_query(query: str, variables: dict = None, timeout: int = 30) -> 
     if variables:
         payload["variables"] = variables
 
-    response = requests.post(graphql_url, headers=headers, json=payload, timeout=timeout)
-    if response.status_code == 401:
-        # Cached token likely expired (tokens last ~24h); refresh and retry once.
-        headers["X-Shopify-Access-Token"] = get_shopify_access_token(force_refresh=True)
+    auth_retried = False
+    retry_attempt = 0
+
+    while True:
         response = requests.post(graphql_url, headers=headers, json=payload, timeout=timeout)
-    response.raise_for_status()
-    result = response.json()
+        if response.status_code == 401 and not auth_retried:
+            # Cached token likely expired (tokens last ~24h); refresh and retry once.
+            auth_retried = True
+            headers["X-Shopify-Access-Token"] = get_shopify_access_token(force_refresh=True)
+            continue
 
-    if result.get("errors"):
-        raise ValueError(f"Shopify GraphQL top-level errors: {result['errors']}")
+        if response.status_code in SHOPIFY_RETRYABLE_STATUS_CODES and retry_attempt < max_retries:
+            delay = _compute_backoff_delay(retry_attempt, _parse_retry_after(response.headers))
+            logger.warning(
+                f"Shopify GraphQL returned HTTP {response.status_code}; retrying in {delay:.2f}s "
+                f"(attempt {retry_attempt + 1}/{max_retries})."
+            )
+            time.sleep(delay)
+            retry_attempt += 1
+            continue
 
-    return result
+        response.raise_for_status()
+        result = response.json()
+
+        errors = result.get("errors")
+        if errors:
+            if _is_graphql_throttled(errors) and retry_attempt < max_retries:
+                delay = _compute_backoff_delay(retry_attempt, _parse_retry_after(response.headers))
+                logger.warning(
+                    f"Shopify GraphQL THROTTLED; retrying in {delay:.2f}s "
+                    f"(attempt {retry_attempt + 1}/{max_retries})."
+                )
+                time.sleep(delay)
+                retry_attempt += 1
+                continue
+            raise ValueError(f"Shopify GraphQL top-level errors: {errors}")
+
+        return result
 
 
 def paginate_products_graphql(query: str, variables: Optional[dict] = None):

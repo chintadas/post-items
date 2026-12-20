@@ -17,6 +17,12 @@ def strip_json_fences(raw_text: str | None) -> str:
     return (raw_text or "").replace("```json", "").replace("```", "").strip()
 
 
+def is_resource_exhausted_error(exc: BaseException) -> bool:
+    """Returns True when an exception indicates Gemini 429 / RESOURCE_EXHAUSTED quota exhaustion."""
+    msg = str(exc)
+    return "429" in msg and "RESOURCE_EXHAUSTED" in msg
+
+
 def load_default_prompt() -> str:
     """Loads the system prompt from prompt.txt as single source of truth."""
     prompt_path = Path(__file__).resolve().parent.parent / "prompt.txt"
@@ -228,7 +234,13 @@ async def sort_images_for_posting(
         logger.info(f"Image posting order: {ordered}")
         return ordered
     except Exception as e:
-        logger.warning(f"Failed to classify images for ordering, using original order: {e}")
+        if is_resource_exhausted_error(e):
+            logger.error(
+                f"Gemini quota exhausted (429 RESOURCE_EXHAUSTED) while classifying images; "
+                f"using original order: {e}"
+            )
+        else:
+            logger.warning(f"Failed to classify images for ordering, using original order: {e}")
         return list(gcs_paths)
 
 

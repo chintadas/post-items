@@ -458,3 +458,132 @@ def test_resolve_metaobject_gid_caches_by_type_and_skips_empty():
         assert resolve_metaobject_gid("shopify--size", "M") is None
 
     assert mock_gql.call_count == 3
+
+
+def _mock_http_response(status_code: int, json_body: dict | None = None, headers: dict | None = None):
+    from unittest.mock import MagicMock
+
+    resp = MagicMock()
+    resp.status_code = status_code
+    resp.headers = headers or {}
+    resp.json.return_value = json_body or {}
+    if status_code >= 400:
+        import requests
+
+        resp.raise_for_status.side_effect = requests.HTTPError(f"HTTP {status_code}")
+    return resp
+
+
+def test_run_graphql_query_retries_on_429_and_503_with_retry_after():
+    import services.shopify.client as shopify_client
+
+    with patch.object(shopify_client, "get_shopify_access_token", return_value="tok"), \
+         patch.object(shopify_client.requests, "post") as mock_post, \
+         patch.object(shopify_client.time, "sleep") as mock_sleep:
+        mock_post.side_effect = [
+            _mock_http_response(429, headers={"Retry-After": "1.5"}),
+            _mock_http_response(503),
+            _mock_http_response(200, {"data": {"ok": True}}),
+        ]
+
+        result = shopify_client.run_graphql_query("query { ok }")
+
+    assert result == {"data": {"ok": True}}
+    assert mock_post.call_count == 3
+    assert mock_sleep.call_count == 2
+    assert mock_sleep.call_args_list[0].args[0] == 1.5
+
+
+def test_run_graphql_query_retries_on_throttled_and_stops_at_max():
+    import pytest
+    import services.shopify.client as shopify_client
+
+    throttled_body = {"errors": [{"message": "Throttled", "extensions": {"code": "THROTTLED"}}]}
+    with patch.object(shopify_client, "get_shopify_access_token", return_value="tok"), \
+         patch.object(shopify_client.requests, "post") as mock_post, \
+         patch.object(shopify_client.time, "sleep") as mock_sleep:
+        mock_post.side_effect = [
+            _mock_http_response(200, throttled_body),
+            _mock_http_response(200, {"data": {"ok": True}}),
+        ]
+        assert shopify_client.run_graphql_query("query { ok }") == {"data": {"ok": True}}
+        assert mock_post.call_count == 2
+        assert mock_sleep.call_count == 1
+
+    with patch.object(shopify_client, "get_shopify_access_token", return_value="tok"), \
+         patch.object(shopify_client.requests, "post", return_value=_mock_http_response(200, throttled_body)) as mock_post, \
+         patch.object(shopify_client.time, "sleep") as mock_sleep:
+        with pytest.raises(ValueError, match="THROTTLED"):
+            shopify_client.run_graphql_query("query { ok }", max_retries=2)
+        assert mock_post.call_count == 3
+        assert mock_sleep.call_count == 2
+
+
+def test_run_graphql_query_refreshes_token_once_on_401():
+    import services.shopify.client as shopify_client
+
+    with patch.object(shopify_client, "get_shopify_access_token", side_effect=["old-tok", "new-tok"]) as mock_tok, \
+         patch.object(shopify_client.requests, "post") as mock_post:
+        mock_post.side_effect = [
+            _mock_http_response(401),
+            _mock_http_response(200, {"data": {"ok": True}}),
+        ]
+
+        result = shopify_client.run_graphql_query("query { ok }")
+
+    assert result == {"data": {"ok": True}}
+    assert mock_tok.call_args_list[1].kwargs == {"force_refresh": True}
+    assert mock_post.call_args_list[1].kwargs["headers"]["X-Shopify-Access-Token"] == "new-tok"
+
+
+def _mock_rest_error(exc_cls, code: int, headers: dict | None = None):
+    from unittest.mock import MagicMock
+
+    resp = MagicMock()
+    resp.code = code
+    resp.headers = headers or {}
+    return exc_cls(resp)
+
+
+def test_run_shopify_rest_with_retry_handles_401_429_and_503():
+    from pyactiveresource.connection import ClientError, ServerError, UnauthorizedAccess
+    import services.shopify.client as shopify_client
+
+    attempts = [
+        _mock_rest_error(UnauthorizedAccess, 401),
+        _mock_rest_error(ClientError, 429, headers={"Retry-After": "2"}),
+        _mock_rest_error(ServerError, 503),
+        "ok",
+    ]
+    call_count = 0
+
+    def op():
+        nonlocal call_count
+        outcome = attempts[call_count]
+        call_count += 1
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    with patch.object(shopify_client, "activate_shopify_session") as mock_activate, \
+         patch.object(shopify_client.time, "sleep") as mock_sleep:
+        result = shopify_client.run_shopify_rest_with_retry(op)
+
+    assert result == "ok"
+    assert call_count == 4
+    mock_activate.assert_called_once_with(force_refresh=True)
+    assert mock_sleep.call_count == 2
+    assert mock_sleep.call_args_list[0].args[0] == 2.0
+
+
+def test_run_shopify_rest_with_retry_does_not_retry_non_retryable_client_error():
+    from pyactiveresource.connection import ClientError
+    import pytest
+    import services.shopify.client as shopify_client
+
+    err_422 = _mock_rest_error(ClientError, 422)
+    with patch.object(shopify_client.time, "sleep") as mock_sleep:
+        with pytest.raises(ClientError):
+            shopify_client.run_shopify_rest_with_retry(lambda: (_ for _ in ()).throw(err_422))
+
+    mock_sleep.assert_not_called()

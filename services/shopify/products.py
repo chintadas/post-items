@@ -42,7 +42,7 @@ def create_draft_product(
     variant = shopify.Variant(variant_payload)
     new_product.variants = [variant]
 
-    if not new_product.save():
+    if not client.run_shopify_rest_with_retry(new_product.save):
         raise Exception("Failed to save to Shopify")
 
     inventory_item_id = (
@@ -58,7 +58,7 @@ def attach_product_image(product_id: int, image_url: str, path: str) -> bool:
     img = shopify.Image()
     img.product_id = product_id
     img.src = image_url
-    if not img.save():
+    if not client.run_shopify_rest_with_retry(img.save):
         errors = img.errors.full_messages() if hasattr(img, "errors") else "Unknown error"
         logger.warning(f"Failed to attach image {path} to product {product_id}. Errors: {errors}")
         return False

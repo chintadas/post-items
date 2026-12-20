@@ -15,7 +15,7 @@ from pydantic import BaseModel
 
 from config import API_AUTH_KEY
 from services.gcs import get_pending_folders
-from services.gemini import InvalidLLMJsonError
+from services.gemini import InvalidLLMJsonError, is_resource_exhausted_error
 from services.notifications import send_pushover
 from services.listing_service import process_folder_listing, preview_folder_listing_data
 from services.shopify import delete_archived_products, publish_unpublished_active_products
@@ -71,7 +71,7 @@ async def process_folders_in_background(folders: list[str]):
                     except Exception as pe:
                         logger.error(f"Failed to send pushover notification: {pe}", exc_info=True)
                     
-                    if "429" in error_msg and "RESOURCE_EXHAUSTED" in error_msg:
+                    if is_resource_exhausted_error(e):
                         logger.error("Resource exhausted (429) encountered. Stopping further folder processing.")
                         stop_processing = True
                         break
