@@ -151,6 +151,7 @@ pip install -r requirements.txt
 | `SKU_SPREADSHEET_ID` | No | `None` | Google Spreadsheet ID for live SKU lookup (skips SKU resolution if unset) |
 | `SKU_SHEET_NAME` | No | `Sheet1` | Worksheet/tab name inside the SKU spreadsheet |
 | `LISTING_MAX_WORKERS` | No | `1` | Worker threads for `/list-all-items` batch processing (clamped `1..4`; start at `1`, increase to `2` when ready) |
+| `UVICORN_RELOAD` | No | `false` | Set to `true` during development to enable Uvicorn auto-reload; keep `false` during production batches |
 
 Create a `.env` file in the project root:
 
@@ -180,7 +181,7 @@ SKU_SHEET_NAME=Sheet1
 
 ## Running the Server
 
-Start the FastAPI server locally with Uvicorn (binds to `0.0.0.0:8000` with `reload=True`):
+Start the FastAPI server locally with Uvicorn (binds to `0.0.0.0:8000`; auto-reload is off unless `UVICORN_RELOAD=true`):
 
 ```bash
 python3 main.py

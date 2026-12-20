@@ -21,6 +21,7 @@ os.environ["SHOPIFY_CLIENT_SECRET"] = "test-client-secret"
 os.environ["GEMINI_API_KEY"] = "test-gemini-key"
 os.environ["API_AUTH_KEY"] = "super-secret-api-key"
 os.environ["SKU_SPREADSHEET_ID"] = ""
+os.environ["LISTING_MAX_WORKERS"] = "1"
 
 from fastapi.testclient import TestClient  # noqa: E402
 from main import app  # noqa: E402

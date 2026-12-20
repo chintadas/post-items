@@ -14,7 +14,7 @@ Phases 1–3 keep execution strictly single-threaded while eliminating shared-st
 | Phase 1 | Thread-Safety Foundations & Guardrails | 1 | Done | Fix shared-state races, add thread/folder logging, prevent duplicate/infinite folder processing |
 | Phase 2 | Shopify Session Reuse & Static Lookup Caching | 1 | Done (unit-tested) | Reuse OAuth token and cache static Shopify/GCP metadata to cut per-folder API calls |
 | Phase 3 | Rate-Limit & Transient-Error Resilience | 1 | Done | Backoff/retry on Shopify 429/`THROTTLED`/`401`/`5xx` and standardize Gemini `429` detection |
-| Phase 4 | Configurable 2-Thread Batch Execution | 1 -> 2 | Implemented (default `1`) | Parallelize `/list-all-items` behind `LISTING_MAX_WORKERS` with safe cancellation and rollback |
+| Phase 4 | Configurable 2-Thread Batch Execution | 1 -> 2 | Done (default `1`, tested at `2`) | Parallelize `/list-all-items` behind `LISTING_MAX_WORKERS` with safe cancellation and rollback |
 | Phase 5 | Scaling to 3 Threads & Cleanup *(Optional)* | 2 -> 3 | Not started | Test 3 workers, optionally migrate REST calls to GraphQL, harden server reload behavior |
 
 ---
@@ -128,9 +128,9 @@ Phases 1–3 keep execution strictly single-threaded while eliminating shared-st
 
 ### Rollout Checklist
 
-- [ ] Deploy with `LISTING_MAX_WORKERS=1` and run a normal batch to confirm zero regressions.
-- [ ] Set `LISTING_MAX_WORKERS=2` and run a small test batch (4–6 folders, including one with a video if applicable).
-- [ ] Inspect results and logs for:
+- [x] Deploy with `LISTING_MAX_WORKERS=1` and run a normal batch to confirm zero regressions.
+- [x] Set `LISTING_MAX_WORKERS=2` and run a small test batch (4–6 folders, including one with a video if applicable).
+- [x] Inspect results and logs for:
   - Shopify `429` / `THROTTLED` retry counts
   - Gemini `429` errors
   - Peak RAM usage and wall-clock speedup
@@ -149,5 +149,5 @@ Only proceed after 2 threads runs cleanly across multiple real batches.
 - [ ] **Migrate remaining REST writes to GraphQL** (`services/shopify/products.py`)
   - Migrate `create_draft_product()` and `attach_product_image()` from `shopifyapi` REST (`pyactiveresource`) to Shopify Admin GraphQL (`productCreate` + `productCreateMedia`).
   - Removes the last thread-local/global REST session quirks and consolidates all Shopify traffic onto `run_graphql_query()`.
-- [ ] **Disable Uvicorn auto-reload during production batches** (`main.py`)
+- [x] **Disable Uvicorn auto-reload during production batches** (`main.py`)
   - Gate `reload=True` behind an env flag so saving a file cannot kill 2–3 in-flight daemon threads mid-listing.
