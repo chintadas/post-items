@@ -1,4 +1,27 @@
+import threading
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _join_list_all_background_thread(monkeypatch):
+    """Deterministically joins the daemon thread spawned by /list-all-items before mocks exit."""
+    import main
+
+    real_thread = threading.Thread
+
+    class _JoiningThread(real_thread):
+        def start(self):
+            super().start()
+            self.join(timeout=5.0)
+
+    monkeypatch.setattr(
+        main,
+        "threading",
+        SimpleNamespace(Lock=threading.Lock, Event=threading.Event, Thread=_JoiningThread),
+    )
 
 
 # --- Tests for /list-item/{folder_name} ---
@@ -155,6 +178,91 @@ def test_list_all_items_does_not_requeue_failed_folders(mock_get_folders, mock_p
     mock_process.assert_any_call("folder-bad", item_index=1, total_items=1)
     mock_process.assert_any_call("folder-new", item_index=1, total_items=1)
     mock_pushover.assert_called_once_with("❌ Error listing folder-bad: Permanent error")
+
+
+@patch("main.process_folder_listing", new_callable=AsyncMock)
+@patch("main.get_pending_folders")
+def test_list_all_items_runs_two_workers_in_parallel(mock_get_folders, mock_process, api_client, api_headers, monkeypatch):
+    import threading
+    import config
+
+    monkeypatch.setattr(config, "LISTING_MAX_WORKERS", 2)
+    mock_get_folders.side_effect = [["folder1", "folder2"], []]
+    barrier = threading.Barrier(2, timeout=2.0)
+
+    async def run_folder(folder_name, item_index=1, total_items=1):
+        barrier.wait()
+        return {"status": "success", "product_id": item_index}
+
+    mock_process.side_effect = run_folder
+
+    response = api_client.post("/list-all-items", headers=api_headers)
+
+    assert response.status_code == 200
+    assert mock_process.call_count == 2
+    assert {c.args[0] for c in mock_process.call_args_list} == {"folder1", "folder2"}
+
+
+@patch("main.process_folder_listing", new_callable=AsyncMock)
+@patch("main.get_pending_folders")
+def test_list_all_items_parallel_stops_queued_folders_on_resource_exhausted(
+    mock_get_folders, mock_process, api_client, api_headers, monkeypatch
+):
+    import threading
+    import config
+
+    monkeypatch.setattr(config, "LISTING_MAX_WORKERS", 2)
+    mock_get_folders.side_effect = [["folder1", "folder2", "folder3", "folder4"], ["folder5"]]
+    barrier = threading.Barrier(2, timeout=2.0)
+
+    async def run_folder(folder_name, item_index=1, total_items=1):
+        if folder_name in ("folder1", "folder2"):
+            barrier.wait()
+            if folder_name == "folder1":
+                raise RuntimeError("429 RESOURCE_EXHAUSTED: Quota exceeded")
+            await __import__("asyncio").sleep(0.05)
+        return {"status": "success", "product_id": item_index}
+
+    mock_process.side_effect = run_folder
+
+    with patch("main.send_pushover") as mock_pushover:
+        response = api_client.post("/list-all-items", headers=api_headers)
+
+    assert response.status_code == 200
+    called_folders = {c.args[0] for c in mock_process.call_args_list}
+    assert called_folders == {"folder1", "folder2"}
+    assert mock_get_folders.call_count == 1
+    mock_pushover.assert_called_once_with("❌ Error listing folder1: 429 RESOURCE_EXHAUSTED: Quota exceeded")
+
+
+@patch("main.process_folder_listing", new_callable=AsyncMock)
+@patch("main.get_pending_folders")
+def test_list_all_items_parallel_does_not_requeue_failed_folders(
+    mock_get_folders, mock_process, api_client, api_headers, monkeypatch
+):
+    import config
+
+    monkeypatch.setattr(config, "LISTING_MAX_WORKERS", 2)
+    mock_get_folders.side_effect = [
+        ["folder-bad", "folder-ok"],
+        ["folder-bad", "folder-new"],
+        ["folder-bad"],
+    ]
+
+    async def run_folder(folder_name, item_index=1, total_items=1):
+        if folder_name == "folder-bad":
+            raise RuntimeError("Permanent failure")
+        return {"status": "success", "product_id": item_index}
+
+    mock_process.side_effect = run_folder
+
+    with patch("main.send_pushover") as mock_pushover:
+        response = api_client.post("/list-all-items", headers=api_headers)
+
+    assert response.status_code == 200
+    called_folders = [c.args[0] for c in mock_process.call_args_list]
+    assert sorted(called_folders) == ["folder-bad", "folder-new", "folder-ok"]
+    mock_pushover.assert_called_once_with("❌ Error listing folder-bad: Permanent failure")
 
 
 @patch("main.get_pending_folders")

@@ -1,4 +1,5 @@
 import asyncio
+import concurrent.futures
 import logging
 import secrets
 import threading
@@ -13,6 +14,7 @@ logger = logging.getLogger(__name__)
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Header
 from pydantic import BaseModel
 
+import config
 from config import API_AUTH_KEY
 from services.gcs import get_pending_folders
 from services.gemini import InvalidLLMJsonError, is_resource_exhausted_error
@@ -49,38 +51,74 @@ def _release_folder(folder_name: str) -> None:
 async def process_folders_in_background(folders: list[str]):
     global is_processing
     failed_folders: set[str] = set()
+    failed_lock = threading.Lock()
+    stop_event = threading.Event()
+    max_workers = max(1, config.LISTING_MAX_WORKERS)
+
+    def _run_one_folder(
+        folder_name: str,
+        idx: int,
+        total_folders: int,
+        completed_counter: list[int],
+    ) -> None:
+        if stop_event.is_set():
+            logger.info(
+                f"Skipping folder '{folder_name}' ({idx}/{total_folders}): stopping due to earlier quota exhaustion."
+            )
+            return
+        if not _try_acquire_folder(folder_name):
+            logger.info(
+                f"Skipping folder '{folder_name}' ({idx}/{total_folders}): already being processed."
+            )
+            return
+        try:
+            asyncio.run(process_folder_listing(folder_name, item_index=idx, total_items=total_folders))
+        except Exception as e:
+            with failed_lock:
+                failed_folders.add(folder_name)
+            error_msg = str(e)
+            if is_resource_exhausted_error(e):
+                logger.error("Resource exhausted (429) encountered. Stopping further folder processing.")
+                stop_event.set()
+            logger.error(f"Error listing {folder_name}: {e}", exc_info=True)
+            try:
+                send_pushover(f"❌ Error listing {folder_name}: {error_msg}")
+            except Exception as pe:
+                logger.error(f"Failed to send pushover notification: {pe}", exc_info=True)
+        finally:
+            _release_folder(folder_name)
+            with failed_lock:
+                completed_counter[0] += 1
+                completed = completed_counter[0]
+            logger.info(f"{completed}/{total_folders} folder '{folder_name}' processed")
+
     try:
         current_folders = folders
-        stop_processing = False
-        while current_folders and not stop_processing:
+        while current_folders and not stop_event.is_set():
             total_folders = len(current_folders)
-            for idx, folder_name in enumerate(current_folders, start=1):
-                if not _try_acquire_folder(folder_name):
-                    logger.info(
-                        f"Skipping folder '{folder_name}' ({idx}/{total_folders}): already being processed."
-                    )
-                    continue
-                try:
-                    await process_folder_listing(folder_name, item_index=idx, total_items=total_folders)
-                except Exception as e:
-                    failed_folders.add(folder_name)
-                    error_msg = str(e)
-                    logger.error(f"Error listing {folder_name}: {e}", exc_info=True)
-                    try:
-                        send_pushover(f"❌ Error listing {folder_name}: {error_msg}")
-                    except Exception as pe:
-                        logger.error(f"Failed to send pushover notification: {pe}", exc_info=True)
-                    
-                    if is_resource_exhausted_error(e):
-                        logger.error("Resource exhausted (429) encountered. Stopping further folder processing.")
-                        stop_processing = True
-                        break
-                finally:
-                    _release_folder(folder_name)
-                    logger.info(f"{idx}/{total_folders} folder '{folder_name}' processed")
-            if stop_processing:
+            completed_counter = [0]
+            logger.info(
+                f"Processing batch of {total_folders} folder(s) with max_workers={max_workers}."
+            )
+            with concurrent.futures.ThreadPoolExecutor(
+                max_workers=max_workers,
+                thread_name_prefix="listing-worker",
+            ) as executor:
+                futures = [
+                    executor.submit(_run_one_folder, folder_name, idx, total_folders, completed_counter)
+                    for idx, folder_name in enumerate(current_folders, start=1)
+                ]
+                for future in concurrent.futures.as_completed(futures):
+                    if not future.cancelled():
+                        future.result()
+                    if stop_event.is_set():
+                        for pending in futures:
+                            pending.cancel()
+            if stop_event.is_set():
                 break
-            current_folders = [f for f in get_pending_folders() if f not in failed_folders]
+            with failed_lock:
+                excluded = set(failed_folders)
+            current_folders = [f for f in get_pending_folders() if f not in excluded]
     finally:
         with _processing_lock:
             is_processing = False

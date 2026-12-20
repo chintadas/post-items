@@ -15,6 +15,7 @@ PUSHOVER_API_TOKEN = os.getenv("PUSHOVER_API_TOKEN")
 API_AUTH_KEY = os.getenv("API_AUTH_KEY")
 SKU_SPREADSHEET_ID = os.getenv("SKU_SPREADSHEET_ID")
 SKU_SHEET_NAME = os.getenv("SKU_SHEET_NAME", "Sheet1")
+LISTING_MAX_WORKERS = max(1, min(int(os.getenv("LISTING_MAX_WORKERS", "1")), 4))
 
 def validate_required_config() -> None:
     """Fail fast with a clear message when required config is missing."""

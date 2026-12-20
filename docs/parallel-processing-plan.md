@@ -14,7 +14,7 @@ Phases 1–3 keep execution strictly single-threaded while eliminating shared-st
 | Phase 1 | Thread-Safety Foundations & Guardrails | 1 | Done | Fix shared-state races, add thread/folder logging, prevent duplicate/infinite folder processing |
 | Phase 2 | Shopify Session Reuse & Static Lookup Caching | 1 | Done (unit-tested) | Reuse OAuth token and cache static Shopify/GCP metadata to cut per-folder API calls |
 | Phase 3 | Rate-Limit & Transient-Error Resilience | 1 | Done | Backoff/retry on Shopify 429/`THROTTLED`/`401`/`5xx` and standardize Gemini `429` detection |
-| Phase 4 | Configurable 2-Thread Batch Execution | 1 -> 2 | Not started | Parallelize `/list-all-items` behind `LISTING_MAX_WORKERS` with safe cancellation and rollback |
+| Phase 4 | Configurable 2-Thread Batch Execution | 1 -> 2 | Implemented (default `1`) | Parallelize `/list-all-items` behind `LISTING_MAX_WORKERS` with safe cancellation and rollback |
 | Phase 5 | Scaling to 3 Threads & Cleanup *(Optional)* | 2 -> 3 | Not started | Test 3 workers, optionally migrate REST calls to GraphQL, harden server reload behavior |
 
 ---
@@ -107,11 +107,11 @@ Phases 1–3 keep execution strictly single-threaded while eliminating shared-st
 
 ### Tasks
 
-- [ ] **Add worker-count config** (`config.py`, `README.md`)
+- [x] **Add worker-count config** (`config.py`, `README.md`)
   - Add `LISTING_MAX_WORKERS = max(1, min(int(os.getenv("LISTING_MAX_WORKERS", "1")), 4))`.
   - Start with default `1` during initial rollout, then set `LISTING_MAX_WORKERS=2` in `.env` (and optionally change the default to `2` once proven).
   - Document `LISTING_MAX_WORKERS` in `README.md`.
-- [ ] **Parallelize `process_folders_in_background()`** (`main.py`)
+- [x] **Parallelize `process_folders_in_background()`** (`main.py`)
   - Replace the sequential `for` loop with `concurrent.futures.ThreadPoolExecutor(max_workers=config.LISTING_MAX_WORKERS, thread_name_prefix="listing-worker")`.
   - Run one complete folder lifecycle per worker thread via `asyncio.run(process_folder_listing(...))` so `shopifyapi` thread-local session state stays pinned to that thread.
   - Use a shared `stop_event = threading.Event()`:
@@ -119,7 +119,7 @@ Phases 1–3 keep execution strictly single-threaded while eliminating shared-st
     - On Gemini `429 RESOURCE_EXHAUSTED` (via `is_resource_exhausted_error`), set `stop_event`, cancel unstarted futures (`future.cancel()`), and exit the outer `while` re-scan loop.
   - Use a lock-protected completion counter (`completed_count`) so Pushover messages report monotonic progress (`1/10`, `2/10`, ...) regardless of which folder finishes first.
   - Release each folder from `in_flight_folders` in a `finally` block; record failed folders in `failed_folders` so the next `get_pending_folders()` pass only picks up newly arrived folders.
-- [ ] **Update and expand tests** (`tests/test_api.py`)
+- [x] **Update and expand tests** (`tests/test_api.py`)
   - Keep deterministic sequential assertions tested with `LISTING_MAX_WORKERS=1`.
   - Add parallel tests with `LISTING_MAX_WORKERS=2`:
     - Prove two folders execute concurrently (using `threading.Barrier(2)`).

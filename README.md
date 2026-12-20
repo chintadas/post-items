@@ -61,9 +61,10 @@ When `POST /list-item/{folder_name}` or `POST /list-all-items` processes a folde
 ### Batch Processing Behavior (`/list-all-items`)
 
 - Runs in a background daemon thread guarded by an in-process `is_processing` flag (returns `"already_running"` if triggered while active).
-- Discovers all top-level GCS folders excluding `listed/`.
-- Loops over pending folders and re-checks `get_pending_folders()` after each pass so folders uploaded during execution are also picked up.
-- Stops further batch processing immediately if Gemini returns a `429` `RESOURCE_EXHAUSTED` error and sends a Pushover alert on per-folder errors.
+- Uses a `ThreadPoolExecutor` sized by `LISTING_MAX_WORKERS` (default `1`, clamped `1..4`) so each folder runs end-to-end on a single worker thread.
+- Discovers all top-level GCS folders excluding `listed/`, skipping any folder already in flight or failed earlier in the same run.
+- Re-checks `get_pending_folders()` after each pass so newly uploaded folders are picked up.
+- Stops dispatching further folders immediately if Gemini returns a `429` `RESOURCE_EXHAUSTED` error and sends a Pushover alert on per-folder errors.
 
 ---
 
@@ -149,6 +150,7 @@ pip install -r requirements.txt
 | `PUSHOVER_API_TOKEN` | No | `None` | Pushover application API token |
 | `SKU_SPREADSHEET_ID` | No | `None` | Google Spreadsheet ID for live SKU lookup (skips SKU resolution if unset) |
 | `SKU_SHEET_NAME` | No | `Sheet1` | Worksheet/tab name inside the SKU spreadsheet |
+| `LISTING_MAX_WORKERS` | No | `1` | Worker threads for `/list-all-items` batch processing (clamped `1..4`; start at `1`, increase to `2` when ready) |
 
 Create a `.env` file in the project root:
 
