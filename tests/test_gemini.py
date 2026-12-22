@@ -223,3 +223,9 @@ def test_is_resource_exhausted_error():
     assert is_resource_exhausted_error(RuntimeError("429 RESOURCE_EXHAUSTED: Quota exceeded")) is True
     assert is_resource_exhausted_error(RuntimeError("429 Too Many Requests")) is False
     assert is_resource_exhausted_error(RuntimeError("500 INTERNAL")) is False
+
+
+def test_gemini_client_pins_v1beta_api_version():
+    from services.gemini import client
+
+    assert client._api_client._http_options.api_version == "v1beta"

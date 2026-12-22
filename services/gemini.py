@@ -9,7 +9,11 @@ from services.gcs import get_bucket
 
 logger = logging.getLogger(__name__)
 
-client = genai.Client(api_key=config.GEMINI_API_KEY)
+# Pin v1beta so "-latest" model aliases (e.g. gemini-flash-latest) work across google-genai versions.
+client = genai.Client(
+    api_key=config.GEMINI_API_KEY,
+    http_options=types.HttpOptions(api_version="v1beta"),
+)
 
 
 def strip_json_fences(raw_text: str | None) -> str:
