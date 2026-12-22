@@ -5,12 +5,14 @@ import threading
 from typing import List
 from datetime import timedelta
 from PIL import Image, ImageOps
+from google.auth.transport.requests import Request as GoogleAuthRequest
 from google.cloud import storage
 from config import GCS_BUCKET_NAME
 
 logger = logging.getLogger(__name__)
 
 _gcs_lock = threading.Lock()
+_signing_lock = threading.Lock()
 _storage_client = None
 _buckets: dict[str, storage.Bucket] = {}
 
@@ -85,6 +87,31 @@ def ensure_image_size_limit(
         blob.upload_from_string(output_buffer.getvalue(), content_type="image/jpeg")
         logger.info(f"Successfully cleaned and updated {blob_name} in GCS.")
 
+def get_signing_kwargs(credentials) -> dict:
+    """Returns extra generate_signed_url kwargs for credentials without a local private key.
+
+    Service account JSON keys (local dev) carry a signer, so the library signs natively and
+    no kwargs are needed. On Cloud Run / GCE, metadata-server credentials have no private key,
+    so we pass service_account_email + access_token and the library signs via IAM signBlob
+    (requires roles/iam.serviceAccountTokenCreator on the service account).
+    """
+    if credentials is None or getattr(credentials, "signer", None) is not None:
+        return {}
+
+    with _signing_lock:
+        email = getattr(credentials, "service_account_email", None)
+        # Metadata-server credentials report "default" until refreshed.
+        if not credentials.valid or not credentials.token or email in (None, "default"):
+            credentials.refresh(GoogleAuthRequest())
+            email = getattr(credentials, "service_account_email", None)
+        token = credentials.token
+
+    if not email or email == "default" or not token:
+        # e.g. end-user ADC credentials; let the library raise its usual signing error.
+        return {}
+    return {"service_account_email": email, "access_token": token}
+
+
 def generate_signed_url(blob_name: str, bust_cache: bool = False):
     """Generates a 15-minute temporary link for Shopify to fetch the image."""
     blob = get_bucket().blob(blob_name)
@@ -92,6 +119,7 @@ def generate_signed_url(blob_name: str, bust_cache: bool = False):
         "version": "v4",
         "expiration": timedelta(minutes=15),
         "method": "GET",
+        **get_signing_kwargs(getattr(blob.client, "_credentials", None)),
     }
     if bust_cache:
         import time

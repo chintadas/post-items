@@ -152,6 +152,9 @@ pip install -r requirements.txt
 | `SKU_SHEET_NAME` | No | `Sheet1` | Worksheet/tab name inside the SKU spreadsheet |
 | `LISTING_MAX_WORKERS` | No | `1` | Worker threads for `/list-all-items` batch processing (clamped `1..4`; start at `1`, increase to `2` when ready) |
 | `UVICORN_RELOAD` | No | `false` | Set to `true` during development to enable Uvicorn auto-reload; keep `false` during production batches |
+| `CLOUD_RUN_PROJECT_ID` | No | `None` | GCP project of the batch Cloud Run Job (Cloud Run deployments only) |
+| `CLOUD_RUN_REGION` | No | `None` | Region of the batch Cloud Run Job (e.g., `us-central1`) |
+| `CLOUD_RUN_JOB_NAME` | No | `None` | When all three `CLOUD_RUN_*` vars are set, `/list-all-items` triggers this Cloud Run Job instead of a local background thread |
 
 Create a `.env` file in the project root:
 
@@ -192,6 +195,14 @@ python3 main.py
 ```bash
 caffeinate ngrok http 8000
 ```
+
+### Running on Google Cloud Run
+
+The same container image (`Dockerfile`) runs as both:
+- a **Cloud Run Service** (`uvicorn main:app`) serving the API, and
+- a **Cloud Run Job** (`python batch_runner.py`) that processes all pending folders and exits (supports 30–60+ minute batches).
+
+With `CLOUD_RUN_PROJECT_ID`, `CLOUD_RUN_REGION`, and `CLOUD_RUN_JOB_NAME` set on the Service, `POST /list-all-items` returns `already_running` if a job execution is active, otherwise starts a new execution and returns immediately. On Cloud Run, GCS V4 signed URLs are signed via the IAM `signBlob` API (the runtime service account needs `roles/iam.serviceAccountTokenCreator` on itself), so no JSON key file is required.
 
 ---
 

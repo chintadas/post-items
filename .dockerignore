@@ -1,0 +1,29 @@
+# Secrets & credentials
+.env
+*.json
+
+# VCS / editor
+.git
+.gitignore
+.vscode
+.agents
+*.code-workspace
+
+# Python
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+.pytest_cache
+
+# Not needed at runtime
+tests/
+evals/
+docs/
+README.md
+startup.txt
+temp.txt
+description_preview.md
+preview_prompt.py
+Dockerfile
+.dockerignore

@@ -17,6 +17,7 @@ from pydantic import BaseModel
 import config
 from config import API_AUTH_KEY
 from services.gcs import get_pending_folders
+from services.cloud_run_jobs import has_active_job_execution, trigger_job_execution
 from services.gemini import InvalidLLMJsonError, is_resource_exhausted_error
 from services.notifications import send_pushover
 from services.listing_service import process_folder_listing, preview_folder_listing_data
@@ -30,6 +31,7 @@ class PromptExperimentRequest(BaseModel):
 
 is_processing = False
 _processing_lock = threading.Lock()
+_job_trigger_lock = threading.Lock()
 in_flight_folders: set[str] = set()
 
 
@@ -125,6 +127,39 @@ async def process_folders_in_background(folders: list[str]):
 
 # --- API Endpoints ---
 
+def _trigger_batch_job() -> dict:
+    """Starts the Cloud Run batch Job unless one is already active. Serialized so rapid
+    repeat taps from the iOS Shortcut cannot start two executions."""
+    project_id = config.CLOUD_RUN_PROJECT_ID
+    region = config.CLOUD_RUN_REGION
+    job_name = config.CLOUD_RUN_JOB_NAME
+    with _job_trigger_lock:
+        try:
+            if has_active_job_execution(project_id, region, job_name):
+                return {
+                    "status": "already_running",
+                    "message": "A batch job is already running. Please try again later.",
+                    "processed": 0,
+                }
+
+            folders = get_pending_folders()
+            logger.info(f"Found {len(folders)} folders to process")
+            if not folders:
+                return {"status": "success", "message": "No pending folders found.", "processed": 0}
+
+            execution_name = trigger_job_execution(project_id, region, job_name)
+        except Exception as e:
+            logger.error(f"Error triggering batch job '{job_name}': {e}", exc_info=True)
+            send_pushover(f"❌ Error starting batch job: {e}")
+            return {"status": "error", "error_msg": str(e), "processed": 0}
+
+    return {
+        "status": "success",
+        "message": f"Successfully queued up {len(folders)} folders for processing",
+        "processed": len(folders),
+        "execution": execution_name,
+    }
+
 def verify_api_key(x_api_key: str | None = Header(default=None)) -> None:
     """Validates the shared x-api-key header against configured API_AUTH_KEY."""
     if x_api_key is None or not API_AUTH_KEY or not secrets.compare_digest(x_api_key, API_AUTH_KEY):
@@ -155,6 +190,9 @@ async def list_item(folder_name: str):
 
 @api_router.post("/list-all-items")
 async def list_all_items():
+    if config.cloud_run_job_mode_enabled():
+        return await asyncio.to_thread(_trigger_batch_job)
+
     global is_processing
     with _processing_lock:
         if is_processing:

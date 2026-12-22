@@ -18,6 +18,17 @@ SKU_SHEET_NAME = os.getenv("SKU_SHEET_NAME", "Sheet1")
 LISTING_MAX_WORKERS = max(1, min(int(os.getenv("LISTING_MAX_WORKERS", "1")), 4))
 UVICORN_RELOAD = os.getenv("UVICORN_RELOAD", "false").lower() == "true"
 
+# Optional: when all three are set, /list-all-items triggers this Cloud Run Job
+# instead of running the batch in a local background thread.
+CLOUD_RUN_PROJECT_ID = os.getenv("CLOUD_RUN_PROJECT_ID")
+CLOUD_RUN_REGION = os.getenv("CLOUD_RUN_REGION")
+CLOUD_RUN_JOB_NAME = os.getenv("CLOUD_RUN_JOB_NAME")
+
+
+def cloud_run_job_mode_enabled() -> bool:
+    """Returns True when /list-all-items should delegate batches to a Cloud Run Job."""
+    return bool(CLOUD_RUN_PROJECT_ID and CLOUD_RUN_REGION and CLOUD_RUN_JOB_NAME)
+
 def validate_required_config() -> None:
     """Fail fast with a clear message when required config is missing."""
     required_config = {
