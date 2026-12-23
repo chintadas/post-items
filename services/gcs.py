@@ -5,6 +5,7 @@ import threading
 from typing import List
 from datetime import timedelta
 from PIL import Image, ImageOps
+import google.auth
 from google.auth.transport.requests import Request as GoogleAuthRequest
 from google.cloud import storage
 from config import GCS_BUCKET_NAME
@@ -14,7 +15,10 @@ logger = logging.getLogger(__name__)
 _gcs_lock = threading.Lock()
 _signing_lock = threading.Lock()
 _storage_client = None
+_signing_credentials = None
 _buckets: dict[str, storage.Bucket] = {}
+
+IAM_SIGNING_SCOPES = ["https://www.googleapis.com/auth/cloud-platform"]
 
 IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png")
 VIDEO_EXTENSIONS = (".mov", ".mp4")
@@ -87,24 +91,38 @@ def ensure_image_size_limit(
         blob.upload_from_string(output_buffer.getvalue(), content_type="image/jpeg")
         logger.info(f"Successfully cleaned and updated {blob_name} in GCS.")
 
+def _get_iam_signing_credentials():
+    """Lazily loads and caches cloud-platform-scoped credentials for IAM signBlob.
+
+    Must be called while holding _signing_lock.
+    """
+    global _signing_credentials
+    if _signing_credentials is None:
+        _signing_credentials, _ = google.auth.default(scopes=IAM_SIGNING_SCOPES)
+    return _signing_credentials
+
+
 def get_signing_kwargs(credentials) -> dict:
     """Returns extra generate_signed_url kwargs for credentials without a local private key.
 
     Service account JSON keys (local dev) carry a signer, so the library signs natively and
     no kwargs are needed. On Cloud Run / GCE, metadata-server credentials have no private key,
-    so we pass service_account_email + access_token and the library signs via IAM signBlob
-    (requires roles/iam.serviceAccountTokenCreator on the service account).
+    and storage.Client()._credentials is narrowed to devstorage.* scopes, which IAM
+    SignBlob rejects with ACCESS_TOKEN_SCOPE_INSUFFICIENT. Use separate cloud-platform-scoped
+    default credentials to sign via IAM signBlob (requires roles/iam.serviceAccountTokenCreator
+    on the service account).
     """
     if credentials is None or getattr(credentials, "signer", None) is not None:
         return {}
 
     with _signing_lock:
-        email = getattr(credentials, "service_account_email", None)
+        signing_creds = _get_iam_signing_credentials()
+        email = getattr(signing_creds, "service_account_email", None)
         # Metadata-server credentials report "default" until refreshed.
-        if not credentials.valid or not credentials.token or email in (None, "default"):
-            credentials.refresh(GoogleAuthRequest())
-            email = getattr(credentials, "service_account_email", None)
-        token = credentials.token
+        if not signing_creds.valid or not signing_creds.token or email in (None, "default"):
+            signing_creds.refresh(GoogleAuthRequest())
+            email = getattr(signing_creds, "service_account_email", None)
+        token = signing_creds.token
 
     if not email or email == "default" or not token:
         # e.g. end-user ADC credentials; let the library raise its usual signing error.

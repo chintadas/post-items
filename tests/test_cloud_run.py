@@ -6,68 +6,101 @@ import pytest
 
 # --- Keyless GCS signing (services/gcs.py) ---
 
+@pytest.fixture(autouse=True)
+def reset_signing_credentials(monkeypatch):
+    from services import gcs
+
+    monkeypatch.setattr(gcs, "_signing_credentials", None)
+
+
+def _keyless_creds(**overrides):
+    creds = MagicMock(spec=["valid", "token", "service_account_email", "refresh"])
+    creds.valid = overrides.get("valid", False)
+    creds.token = overrides.get("token", None)
+    creds.service_account_email = overrides.get("service_account_email", "default")
+    return creds
+
+
 def test_signing_kwargs_empty_for_service_account_key():
     from services.gcs import get_signing_kwargs
 
     creds = SimpleNamespace(signer=object())
-    assert get_signing_kwargs(creds) == {}
+    with patch("services.gcs.google.auth.default") as mock_default:
+        assert get_signing_kwargs(creds) == {}
+    mock_default.assert_not_called()
 
 
 def test_signing_kwargs_empty_when_no_credentials():
     from services.gcs import get_signing_kwargs
 
-    assert get_signing_kwargs(None) == {}
+    with patch("services.gcs.google.auth.default") as mock_default:
+        assert get_signing_kwargs(None) == {}
+    mock_default.assert_not_called()
 
 
-def test_signing_kwargs_refreshes_metadata_credentials():
-    from services.gcs import get_signing_kwargs
+def test_signing_kwargs_refreshes_cloud_platform_credentials():
+    from services.gcs import IAM_SIGNING_SCOPES, get_signing_kwargs
 
-    creds = MagicMock(spec=["valid", "token", "service_account_email", "refresh"])
-    creds.valid = False
-    creds.token = None
-    creds.service_account_email = "default"
+    storage_creds = _keyless_creds(valid=True, token="devstorage-only", service_account_email="default")
+    iam_creds = _keyless_creds()
 
     def _refresh(_request):
-        creds.valid = True
-        creds.token = "ya29.token"
-        creds.service_account_email = "sa@proj.iam.gserviceaccount.com"
+        iam_creds.valid = True
+        iam_creds.token = "ya29.iam-token"
+        iam_creds.service_account_email = "sa@proj.iam.gserviceaccount.com"
 
-    creds.refresh.side_effect = _refresh
+    iam_creds.refresh.side_effect = _refresh
 
-    assert get_signing_kwargs(creds) == {
-        "service_account_email": "sa@proj.iam.gserviceaccount.com",
-        "access_token": "ya29.token",
-    }
-    creds.refresh.assert_called_once()
+    with patch("services.gcs.google.auth.default", return_value=(iam_creds, "proj")) as mock_default:
+        assert get_signing_kwargs(storage_creds) == {
+            "service_account_email": "sa@proj.iam.gserviceaccount.com",
+            "access_token": "ya29.iam-token",
+        }
+        # Cached on subsequent calls
+        assert get_signing_kwargs(storage_creds) == {
+            "service_account_email": "sa@proj.iam.gserviceaccount.com",
+            "access_token": "ya29.iam-token",
+        }
+
+    mock_default.assert_called_once_with(scopes=IAM_SIGNING_SCOPES)
+    iam_creds.refresh.assert_called_once()
+    storage_creds.refresh.assert_not_called()
 
 
 def test_signing_kwargs_reuses_valid_token():
     from services.gcs import get_signing_kwargs
 
-    creds = MagicMock(spec=["valid", "token", "service_account_email", "refresh"])
-    creds.valid = True
-    creds.token = "ya29.cached"
-    creds.service_account_email = "sa@proj.iam.gserviceaccount.com"
+    storage_creds = _keyless_creds()
+    iam_creds = _keyless_creds(
+        valid=True,
+        token="ya29.cached",
+        service_account_email="sa@proj.iam.gserviceaccount.com",
+    )
 
-    assert get_signing_kwargs(creds)["access_token"] == "ya29.cached"
-    creds.refresh.assert_not_called()
+    with patch("services.gcs.google.auth.default", return_value=(iam_creds, "proj")):
+        assert get_signing_kwargs(storage_creds)["access_token"] == "ya29.cached"
+
+    iam_creds.refresh.assert_not_called()
 
 
 def test_generate_signed_url_passes_iam_signing_kwargs():
     from services import gcs
 
-    creds = MagicMock(spec=["valid", "token", "service_account_email", "refresh"])
-    creds.valid = True
-    creds.token = "ya29.cached"
-    creds.service_account_email = "sa@proj.iam.gserviceaccount.com"
+    storage_creds = _keyless_creds()
+    iam_creds = _keyless_creds(
+        valid=True,
+        token="ya29.cached",
+        service_account_email="sa@proj.iam.gserviceaccount.com",
+    )
 
     blob = MagicMock()
-    blob.client._credentials = creds
+    blob.client._credentials = storage_creds
     blob.generate_signed_url.return_value = "https://signed"
     bucket = MagicMock()
     bucket.blob.return_value = blob
 
-    with patch("services.gcs.get_bucket", return_value=bucket):
+    with patch("services.gcs.get_bucket", return_value=bucket), \
+         patch("services.gcs.google.auth.default", return_value=(iam_creds, "proj")):
         assert gcs.generate_signed_url("folder/img.jpg") == "https://signed"
 
     kwargs = blob.generate_signed_url.call_args.kwargs
